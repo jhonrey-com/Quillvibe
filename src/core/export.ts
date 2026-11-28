@@ -180,9 +180,10 @@ export function applySmartTypography(text: string): string {
 }
 
 export function escapeXmlText(input: string): string {
-  // Strip invalid XML 1.0 control characters (\x00-\x08, \x0B, \x0C, \x0E-\x1F)
+  // Strip invalid XML 1.0 control characters and lone UTF-16 surrogates
   return input
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -193,6 +194,8 @@ export function escapeXmlText(input: string): string {
 function inlineMarkdownToXhtml(text: string): string {
   const escaped = escapeXmlText(text);
   return escaped
+    .replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/g, '<u>$1</u>')
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
@@ -706,20 +709,23 @@ export function buildEpubBlobBytes(project: BookProject, coverPngDataUrl?: strin
   const navItems: string[] = [];
 
   if (payload.coverImagePngBase64) {
-    entries.push({
-      name: 'OEBPS/cover.png',
-      data: decodeBase64ToBytes(payload.coverImagePngBase64),
-    });
-    entries.push({
-      name: 'OEBPS/cover.xhtml',
-      data: enc.encode(
-        `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}"><head><meta charset="UTF-8"/><title>Cover</title><link rel="stylesheet" type="text/css" href="styles.css"/></head><body class="cover-wrap"><img src="cover.png" alt="${titleEsc}"/></body></html>`,
-      ),
-    });
-    manifest.push('<item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>');
-    manifest.push('<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>');
-    spine.push('<itemref idref="cover"/>');
-    navItems.push('<li><a href="cover.xhtml">Cover</a></li>');
+    const coverBytes = decodeBase64ToBytes(payload.coverImagePngBase64);
+    if (coverBytes.byteLength > 0) {
+      entries.push({
+        name: 'OEBPS/cover.png',
+        data: coverBytes,
+      });
+      entries.push({
+        name: 'OEBPS/cover.xhtml',
+        data: enc.encode(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}"><head><meta charset="UTF-8"/><title>Cover</title><link rel="stylesheet" type="text/css" href="styles.css"/></head><body class="cover-wrap"><img src="cover.png" alt="${titleEsc}"/></body></html>`,
+        ),
+      });
+      manifest.push('<item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>');
+      manifest.push('<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>');
+      spine.push('<itemref idref="cover"/>');
+      navItems.push('<li><a href="cover.xhtml">Cover</a></li>');
+    }
   }
 
   entries.push({
@@ -754,10 +760,11 @@ export function buildEpubBlobBytes(project: BookProject, coverPngDataUrl?: strin
     ),
   });
 
+  const modifiedIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   entries.push({
     name: 'OEBPS/content.opf',
     data: enc.encode(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:quillvibe:${escapeXmlText(payload.bookId)}</dc:identifier><dc:title>${titleEsc}</dc:title><dc:creator>${authorEsc}</dc:creator><dc:language>${lang}</dc:language><meta property="dcterms:modified">2026-11-22T00:00:00Z</meta></metadata><manifest>${manifest.join('')}</manifest><spine>${spine.join('')}</spine></package>`,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:quillvibe:${escapeXmlText(payload.bookId)}</dc:identifier><dc:title>${titleEsc}</dc:title><dc:creator>${authorEsc}</dc:creator><dc:language>${lang}</dc:language><meta property="dcterms:modified">${modifiedIso}</meta></metadata><manifest>${manifest.join('')}</manifest><spine>${spine.join('')}</spine></package>`,
     ),
   });
 
@@ -1110,13 +1117,20 @@ function escapeRtfText(input: string): string {
   let out = '';
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
-    const code = input.charCodeAt(i);
+    const cp = input.codePointAt(i) ?? input.charCodeAt(i);
     if (ch === '\\' || ch === '{' || ch === '}') {
       out += '\\' + ch;
     } else if (ch === '\n') {
       out += '\\par\n';
-    } else if (code > 127) {
-      const signed = code > 32767 ? code - 65536 : code;
+    } else if (cp > 0xffff) {
+      const hi = input.charCodeAt(i);
+      const lo = input.charCodeAt(i + 1);
+      const sHi = hi > 32767 ? hi - 65536 : hi;
+      const sLo = lo > 32767 ? lo - 65536 : lo;
+      out += `\\u${sHi}\\u${sLo}?`;
+      i++;
+    } else if (cp > 127) {
+      const signed = cp > 32767 ? cp - 65536 : cp;
       out += `\\u${signed}?`;
     } else if (ch !== '\r') {
       out += ch;
@@ -1148,7 +1162,13 @@ export function buildRtfExport(project: BookProject): string {
           ? applySmartTypography(chapter.scenes[i].content)
           : chapter.scenes[i].content;
         for (const para of prose.split(/\r?\n\s*\r?\n/)) {
-          const clean = para.trim().replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1');
+          const clean = para
+            .trim()
+            .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+            .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+            .replace(/\*([^*\n]+)\*/g, '$1')
+            .replace(/<u>([^<\n]+)<\/u>/g, '$1')
+            .replace(/~~([^~\n]+)~~/g, '$1');
           if (clean) blocks.push(`\\fs24 ${escapeRtfText(clean)}\\par\\par`);
         }
       }

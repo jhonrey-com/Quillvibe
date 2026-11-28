@@ -340,10 +340,12 @@ export async function importDocxBytesToBookProject(
     while (offset + 30 <= bytes.length) {
       const sig = view.getUint32(offset, true);
       if (sig !== 0x04034b50) break;
+      const flags = view.getUint16(offset + 6, true);
       const method = view.getUint16(offset + 8, true);
       const compSize = view.getUint32(offset + 18, true);
       const nameLen = view.getUint16(offset + 26, true);
       const extraLen = view.getUint16(offset + 28, true);
+      if ((flags & 0x08) !== 0 && compSize === 0) break;
       const nameStart = offset + 30;
       const name = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
       const dataStart = nameStart + nameLen + extraLen;

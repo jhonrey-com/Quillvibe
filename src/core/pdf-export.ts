@@ -2,6 +2,7 @@ import { COLLABORATOR_ROLE_LABELS } from './collab';
 import { applySmartTypography, formatChapterLabel, TRIM_SPECS } from './export';
 import { ensureAuthorIdentity } from './identity';
 import type { BookProject } from './types';
+import { APP_VERSION } from './version';
 
 interface PdfTextRun {
   x: number;
@@ -107,8 +108,10 @@ function wrapLines(text: string, maxWidthPt: number, fontSizePt: number, bold = 
 
 function stripInlineMarkdown(text: string): string {
   return text
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/<\/?u>/gi, '')
     .replace(/~~([^~\n]+)~~/g, '$1')
     .replace(/`([^`\n]+)`/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -248,11 +251,27 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     pages.push(dedPage);
   }
 
-  // Track chapter start page indices for TOC insertion
-  const tocPagePlaceholder: PdfPage = { runs: [] };
-  const tocIndex = pages.length;
+  const truncateTextToWidth = (str: string, maxW: number, size: number): string => {
+    let clean = formatLine(str);
+    if (measureTextPt(clean, size) <= maxW) return clean;
+    while (clean.length > 3 && measureTextPt(`${clean}…`, size) > maxW) {
+      clean = clean.slice(0, -1);
+    }
+    return `${clean}…`;
+  };
+
+  // Track chapter start page indices for multi-page TOC insertion without shifting page numbers
+  const totalChapterCount = project.parts.reduce((acc, p) => acc + p.chapters.length, 0);
+  const tocStartY = topY - 52;
+  const tocPerPage = Math.max(1, Math.floor((tocStartY - (bottomY + 18)) / 16));
+  const tocPages: PdfPage[] = [];
   if (project.typography.includeTableOfContents) {
-    pages.push(tocPagePlaceholder);
+    const neededTocPages = Math.max(1, Math.ceil(totalChapterCount / tocPerPage));
+    for (let t = 0; t < neededTocPages; t++) {
+      const tocPage: PdfPage = { runs: [] };
+      tocPages.push(tocPage);
+      pages.push(tocPage);
+    }
   }
 
   const tocEntries: Array<{ label: string; title: string; pageNumber: number }> = [];
@@ -268,9 +287,14 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     for (const chapter of part.chapters) {
       chapterCounter++;
       const chLabel = formatChapterLabel(chapterCounter, project.typography.chapterNumeralStyle);
+      const runningHeaderText = truncateTextToWidth(
+        `${project.title}  ·  ${chapter.title}`,
+        contentW,
+        8,
+      );
       let curPage: PdfPage = {
         runs: [],
-        header: `${project.title}  ·  ${chapter.title}`,
+        header: runningHeaderText,
       };
       pages.push(curPage);
       const bookBodyPageNo = pages.length;
@@ -302,7 +326,7 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
         if (y - neededPt < bottomY + 18) {
           curPage = {
             runs: [],
-            header: `${project.title}  ·  ${chapter.title}`,
+            header: runningHeaderText,
           };
           pages.push(curPage);
           if (project.typography.includePageNumbers) {
@@ -358,30 +382,33 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     }
   }
 
-  // Populate TOC page if enabled
-  if (project.typography.includeTableOfContents) {
-    let tocY = topY - 24;
-    pushCentered(tocPagePlaceholder, 'Contents', tocY, 16, 'B');
-    tocY -= 28;
-    for (const item of tocEntries) {
-      if (tocY < bottomY + 18) break;
-      const leftText = formatLine(`${item.label} — ${item.title}`);
-      const pageNum = String(item.pageNumber);
-      tocPagePlaceholder.runs.push({ x: marginPt, y: tocY, font: 'R', size: 10.5, text: leftText });
-      const numW = measureTextPt(pageNum, 10.5, false);
-      tocPagePlaceholder.runs.push({
-        x: pageW - marginPt - numW,
-        y: tocY,
-        font: 'R',
-        size: 10.5,
-        text: pageNum,
-      });
-      tocY -= 16;
-    }
+  // Populate multi-page TOC placeholders if enabled
+  if (project.typography.includeTableOfContents && tocPages.length > 0) {
+    tocPages.forEach((tocPage, pIdx) => {
+      let tocY = topY - 24;
+      pushCentered(tocPage, pIdx === 0 ? 'Contents' : 'Contents (Continued)', tocY, 16, 'B');
+      tocY -= 28;
+      const slice = tocEntries.slice(pIdx * tocPerPage, (pIdx + 1) * tocPerPage);
+      for (const item of slice) {
+        const pageNum = String(item.pageNumber);
+        const numW = measureTextPt(pageNum, 10.5, false);
+        const leftText = truncateTextToWidth(
+          `${item.label} — ${item.title}`,
+          contentW - numW - 14,
+          10.5,
+        );
+        tocPage.runs.push({ x: marginPt, y: tocY, font: 'R', size: 10.5, text: leftText });
+        tocPage.runs.push({
+          x: pageW - marginPt - numW,
+          y: tocY,
+          font: 'R',
+          size: 10.5,
+          text: pageNum,
+        });
+        tocY -= 16;
+      }
+    });
   }
-
-  // Ensure running headers/footers on body pages don't collide cleanly with TOC
-  void tocIndex;
 
   // Assemble PDF 1.4 Objects:
   // 1: Catalog, 2: Pages, 3: Info, 4: Font /F1 (Regular), 5: Font /F2 (Bold), 6: Font /F3 (Italic)
@@ -463,7 +490,7 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     enc.encode(` /Author `),
     encodeWinAnsiPdfLiteral(authorName),
     enc.encode(` /Creator `),
-    encodeWinAnsiPdfLiteral('Quillvibe 3.0.0 (jhonrey.com)'),
+    encodeWinAnsiPdfLiteral(`Quillvibe ${APP_VERSION} (jhonrey.com)`),
     enc.encode(` /Producer `),
     encodeWinAnsiPdfLiteral('jhonrey.com Quillvibe PDF Engine'),
     enc.encode(` >>\nendobj\n`),

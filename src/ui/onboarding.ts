@@ -145,6 +145,7 @@ function markAllSectionsSeen(): void {
 
 export function destroyActiveTour(): void {
   if (!activeTourOverlay) return;
+  window.removeEventListener('resize', positionTourStep);
   activeTourOverlay.outline.remove();
   activeTourOverlay.card.remove();
   activeTourOverlay = null;
@@ -191,7 +192,6 @@ export function maybeStartSectionTour(
   const state = actions.getState();
   if (!force) {
     if (!state.settings.showOnboardingHints) return;
-    if (state.project.id !== PREVIEW_BOOK_ID) return;
   }
 
   const seen = readSeenTours();
@@ -268,6 +268,7 @@ export function maybeStartSectionTour(
 
   activeTourOverlay = { outline, card, viewId, stepIdx: 0 };
   document.body.append(outline, card);
+  window.addEventListener('resize', positionTourStep, { passive: true });
   requestAnimationFrame(() => positionTourStep());
 }
 

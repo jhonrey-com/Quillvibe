@@ -153,7 +153,7 @@ export function renderBibleView(container: HTMLElement, rawActions: AppActions):
           on: { click: () => void actions.exportAsExtension('.qvbible') },
         },
         icon('download', 14),
-        'Export .bvbible',
+        'Export .qvbible',
       ),
     ),
   );
@@ -164,14 +164,14 @@ export function renderBibleView(container: HTMLElement, rawActions: AppActions):
 
   const listHead = el(
     'div',
-    { className: 'bv-panel-head' },
+    { className: 'bv-panel-head bv-bible-list-head' },
     el('span', {
       className: 'bv-panel-title',
       text: activeCustomCat ? activeCustomCat.name : resolvedCategory,
     }),
     el(
       'div',
-      { style: { display: 'flex', gap: '4px' } },
+      { style: { display: 'flex', gap: '4px', flexShrink: '0', whiteSpace: 'nowrap' } },
       activeCustomCat
         ? el(
             'button',

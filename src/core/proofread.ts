@@ -1,3 +1,4 @@
+import { clearStaleManuscriptSeal } from './identity';
 import { normalizeProjectDefaults } from './library';
 import { countWords, findSceneContext, isSceneLocked, newId } from './manuscript';
 import type {
@@ -430,6 +431,7 @@ export function acceptProofreadMark(
     });
     scene.content = res.content;
     scene.updatedAt = new Date().toISOString();
+    clearStaleManuscriptSeal(next);
   }
   scene.proofreadMarks = res.marks;
   return { project: next, applied: true };

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { base64ToUint8Array, scanPayloadForThreats, uint8ArrayToBase64 } from '../src/core/codec';
+import {
+  base64ToUint8Array,
+  decodeQuillvibeBinary,
+  encodeQuillvibeBinary,
+  scanPayloadForThreats,
+  uint8ArrayToBase64,
+} from '../src/core/codec';
 import {
   acceptSceneAnnotation,
   addCollaborator,
@@ -17,8 +23,15 @@ import {
 } from '../src/core/extensions';
 import { seedGraphFromProject, syncGraphNodeBackToBook } from '../src/core/graph';
 import {
+  generateAuthorKeyPair,
+  signManuscript,
+  verifyProjectAuthorKeyIntegrity,
+} from '../src/core/identity';
+import {
   createEmptyBookProject,
+  createInitialLibrary,
   deleteBookFromLibrary,
+  duplicateBookInLibrary,
   sortLibraryBooksByLatest,
   upsertBookInLibrary,
 } from '../src/core/library';
@@ -33,6 +46,7 @@ import {
 } from '../src/core/manuscript';
 import { extractDocxParagraphsFromXml } from '../src/core/migrate';
 import { isSafeRegexPattern, validateExternalExtensionManifest } from '../src/core/plugins';
+import { parseInlineMarkdownRuns } from '../src/core/rich-prose';
 import { acceptProofreadMark } from '../src/core/proofread';
 import { resolvePathToRoute, routeForState } from '../src/core/router';
 import { mapAppThemeToPaperTheme, mapPaperThemeToAppTheme } from '../src/core/settings';
@@ -404,5 +418,111 @@ describe('Quillvibe v3.1.0 features', () => {
       '<w:document><w:body><w:p><w:r><w:t>Literal &amp;lt;tag&amp;gt; &#8217;quote&#x2019;</w:t></w:r></w:p></w:body></w:document>',
     );
     expect(docParas[0].text).toBe('Literal &lt;tag&gt; ’quote’');
+  });
+
+  it('v3.3.8 security regressions: rejects tampered sealed prose, strips secrets on duplicate, keys QVBX seal, and blocks ReDoS/whitespace threats', async () => {
+    // C1: verifyProjectAuthorKeyIntegrity rejects prose altered after signing, and updateSceneInProject clears stale seal
+    const kp = await generateAuthorKeyPair('Maren Author');
+    let book = createEmptyBookProject('Signed Work', 'Maren Author');
+    const sceneId = book.parts[0].chapters[0].scenes[0].id;
+    book = updateSceneInProject(book, sceneId, { content: 'Original sealed sentence.' });
+    book.authorIdentity = {
+      penName: 'Maren Author',
+      signatureText: 'Maren Author',
+      signatureSvgDataUrl: '',
+      authorKeyId: kp.authorKeyId,
+      publicKeyJwk: kp.publicKeyJwk,
+      privateKeyJwk: kp.privateKeyJwk,
+      lastSignedAt: '',
+      manuscriptDigest: '',
+      originDeviceId: 'QVD-TESTORIGIN1',
+      originVerifiedAt: '2026-11-28T00:00:00.000Z',
+    };
+    const signedBook = await signManuscript(book);
+    expect((await verifyProjectAuthorKeyIntegrity(signedBook)).ok).toBe(true);
+
+    const tamperedDirect = structuredClone(signedBook);
+    tamperedDirect.parts[0].chapters[0].scenes[0].content = 'Tampered sentence!';
+    expect((await verifyProjectAuthorKeyIntegrity(tamperedDirect)).ok).toBe(false);
+
+    const editedNormally = updateSceneInProject(signedBook, sceneId, { content: 'Revised normally.' });
+    expect(editedNormally.authorIdentity?.manuscriptDigest).toBe('');
+
+    // C2: duplicateBookInLibrary strips privateKeyJwk, copyrightOwnership, and originDeviceId
+    signedBook.copyrightOwnership = {
+      sealId: 'QVC-1234',
+      ownerName: 'Maren Author',
+      copyrightNotice: 'Copyright 2026',
+      workTitle: 'Signed Work',
+      registeredAt: '2026-11-28T00:00:00.000Z',
+      workDigestSha256: 'abc',
+      rightsTerritory: 'Worldwide',
+      editionNumber: '1st',
+    };
+    const lib = createInitialLibrary(signedBook);
+    const dupRes = duplicateBookInLibrary(lib, signedBook.id);
+    expect(dupRes.duplicated).toBeTruthy();
+    expect(dupRes.duplicated?.authorIdentity?.privateKeyJwk).toBeUndefined();
+    expect(dupRes.duplicated?.copyrightOwnership).toBeUndefined();
+    expect(dupRes.duplicated?.authorIdentity?.originDeviceId).toBe('');
+
+    // H9: Password-protected QVBX uses keyed seal (FLAG_KEYED_SEAL 0x08) & round-trips properly
+    const envelope = {
+      magic: 'QUILLVIBE_V2' as const,
+      formatVersion: '3.3.8',
+      extension: '.qv' as const,
+      mimeType: 'application/vnd.quillvibe.workspace',
+      uti: 'com.jhonrey.quillvibe.workspace',
+      exportedAt: '2026-11-28T00:00:00.000Z',
+      payload: { hello: 'vault' },
+    };
+    const plainBytes = new TextEncoder().encode(JSON.stringify(envelope));
+    const unkeyedSealInput = new Uint8Array(1 + 16 + plainBytes.length);
+    unkeyedSealInput[0] = 7;
+    unkeyedSealInput.set(plainBytes, 1 + 16);
+    const unkeyedSealDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', unkeyedSealInput));
+    const qvbx = await encodeQuillvibeBinary(envelope, { password: 'strong-passphrase-123' });
+    expect((qvbx[5] & 0x08) !== 0).toBe(true);
+    expect(Array.from(qvbx.slice(36, 68))).not.toEqual(Array.from(unkeyedSealDigest));
+    const decoded = await decodeQuillvibeBinary(qvbx, 'strong-passphrase-123');
+    expect((decoded.payload as { hello: string }).hello).toBe('vault');
+    await expect(decodeQuillvibeBinary(qvbx, 'wrong-passphrase')).rejects.toThrow();
+
+    // Whitespace threat-scan bypass prevention
+    expect(() =>
+      scanPayloadForThreats({ avatar: '   data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+' }),
+    ).toThrow();
+    expect(() => scanPayloadForThreats({ note: ' \n<script>alert(1)</script>' })).toThrow();
+
+    // H3: Nested ReDoS patterns rejected, valid prose patterns accepted
+    expect(isSafeRegexPattern('([a-z]{1,99})+')).toBe(false);
+    expect(isSafeRegexPattern('(a?){25}a{25}')).toBe(false);
+    expect(isSafeRegexPattern('((a)|(a))+')).toBe(false);
+    expect(isSafeRegexPattern('\\b[A-Z]{2,}\\b')).toBe(true);
+    expect(isSafeRegexPattern('--')).toBe(true);
+
+    expect(() =>
+      validateExternalExtensionManifest(
+        JSON.stringify({
+          magic: 'QUILLVIBE_EXT_V2',
+          id: 'dev.redos-test',
+          name: 'Bad Ext',
+          version: '1.0.0',
+          author: 'Tester',
+          description: 'Tests ReDoS rejection.',
+          kind: 'external',
+          permissions: ['read:active-scene', 'propose:proofread-marks'],
+          dataUsageSummary: 'Reads scene.',
+          rules: [{ id: 'r1', label: 'Bad', pattern: '([a-z]{1,99})+', markKind: 'comment', note: 'Slow' }],
+        }),
+      ),
+    ).toThrow();
+
+    // M4: Rich prose **world *hello*** nesting parses cleanly with zero stray asterisks
+    const runs = parseInlineMarkdownRuns('**world *hello***');
+    expect(runs).toEqual([
+      { text: 'world ', bold: true },
+      { text: 'hello', bold: true, italic: true },
+    ]);
   });
 });

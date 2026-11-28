@@ -1194,7 +1194,10 @@ export function renderCoverToVectorSvg(
       const pxSize = Math.round(tl.fontSize * scaleFactor);
       const tf = `translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${Number(tl.rotationDeg) || 0})`;
       const content = tl.uppercase ? tl.text.toUpperCase() : tl.text;
-      const safeFont = fontStack.replace(/[;{}<>]/g, '');
+      const layerStack = tl.fontFamily
+        ? resolveEffectiveFontCss('garamond', tl.fontFamily)
+        : fontStack;
+      const safeFont = layerStack.replace(/[;{}<>]/g, '');
       const safeOpacity = Math.max(0, Math.min(1, Number(tl.opacity ?? 1)));
       const safeWeight = Math.max(100, Math.min(900, Math.round(Number(tl.fontWeight) || 600)));
       return `<text transform="${tf}" x="0" y="0" fill="${escapeXml(tl.color)}" opacity="${safeOpacity}" font-family="${escapeXml(safeFont)}" font-size="${Number(pxSize) || 24}" font-weight="${safeWeight}" font-style="${tl.italic ? 'italic' : 'normal'}" text-anchor="${escapeXml(anchor)}" dominant-baseline="central">${escapeXml(content)}</text>`;
@@ -1232,6 +1235,17 @@ export function renderCoverToVectorSvg(
     })
     .join('\n  ');
 
+  const bgImageHref =
+    cover.backgroundImageDataUrl &&
+    /^(?:data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,|blob:)/i.test(cover.backgroundImageDataUrl)
+      ? cover.backgroundImageDataUrl
+      : '';
+  const bgImageOverlayOpacity = Math.max(0, Math.min(0.9, Number(cover.imageOverlayOpacity ?? 0.35)));
+  const bgImageMarkup = bgImageHref
+    ? `<image href="${escapeXml(bgImageHref)}" x="0" y="0" width="${widthPx}" height="${heightPx}" preserveAspectRatio="xMidYMid slice" />
+  <rect width="${widthPx}" height="${heightPx}" fill="${escapeXml(cover.backgroundColor)}" opacity="${bgImageOverlayOpacity}" />`
+    : '';
+
   const frameBorder =
     cover.template === 'obsidian-foil' || cover.template === 'ivory-classic'
       ? `<rect x="${pad}" y="${pad}" width="${widthPx - pad * 2}" height="${heightPx - pad * 2}" fill="none" stroke="${escapeXml(cover.accentColor)}" stroke-width="${Math.max(2, Math.round(widthPx * 0.003))}" />`
@@ -1241,6 +1255,7 @@ export function renderCoverToVectorSvg(
 <svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${widthPx} ${heightPx}">
   ${defs.length ? `<defs>${defs.join('')}</defs>` : ''}
   <rect width="${widthPx}" height="${heightPx}" fill="${bgFill}" />
+  ${bgImageMarkup}
   ${frameBorder}
   ${shapesMarkup}
   ${graphicsMarkup}

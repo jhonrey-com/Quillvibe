@@ -12,39 +12,49 @@ interface InlineSegment {
   text: string;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
+  strike: boolean;
 }
 
 function parseInlineSegments(raw: string): InlineSegment[] {
   const segments: InlineSegment[] = [];
-  const tokenRegex = /(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+  const tokenRegex = /(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*|<u>[^<\n]+<\/u>|~~[^~\n]+~~)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRegex.exec(raw)) !== null) {
     if (match.index > lastIdx) {
-      segments.push({ text: raw.slice(lastIdx, match.index), bold: false, italic: false });
+      segments.push({ text: raw.slice(lastIdx, match.index), bold: false, italic: false, underline: false, strike: false });
     }
     const token = match[0];
     if (token.startsWith('***') && token.endsWith('***')) {
-      segments.push({ text: token.slice(3, -3), bold: true, italic: true });
+      segments.push({ text: token.slice(3, -3), bold: true, italic: true, underline: false, strike: false });
     } else if (token.startsWith('**') && token.endsWith('**')) {
-      segments.push({ text: token.slice(2, -2), bold: true, italic: false });
+      segments.push({ text: token.slice(2, -2), bold: true, italic: false, underline: false, strike: false });
+    } else if (token.startsWith('<u>') && token.endsWith('</u>')) {
+      segments.push({ text: token.slice(3, -4), bold: false, italic: false, underline: true, strike: false });
+    } else if (token.startsWith('~~') && token.endsWith('~~')) {
+      segments.push({ text: token.slice(2, -2), bold: false, italic: false, underline: false, strike: true });
     } else {
-      segments.push({ text: token.slice(1, -1), bold: false, italic: true });
+      segments.push({ text: token.slice(1, -1), bold: false, italic: true, underline: false, strike: false });
     }
     lastIdx = tokenRegex.lastIndex;
   }
 
   if (lastIdx < raw.length) {
-    segments.push({ text: raw.slice(lastIdx), bold: false, italic: false });
+    segments.push({ text: raw.slice(lastIdx), bold: false, italic: false, underline: false, strike: false });
   }
-  return segments.length > 0 ? segments : [{ text: raw, bold: false, italic: false }];
+  return segments.length > 0
+    ? segments
+    : [{ text: raw, bold: false, italic: false, underline: false, strike: false }];
 }
 
 function renderRunXml(seg: InlineSegment): string {
   const rPrParts: string[] = [];
   if (seg.bold) rPrParts.push('<w:b/>');
   if (seg.italic) rPrParts.push('<w:i/>');
+  if (seg.underline) rPrParts.push('<w:u w:val="single"/>');
+  if (seg.strike) rPrParts.push('<w:strike/>');
   const rPr = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
   return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXmlText(seg.text)}</w:t></w:r>`;
 }
@@ -175,7 +185,7 @@ function buildDocumentXml(project: BookProject): string {
   let chapNum = 0;
   for (let pIdx = 0; pIdx < project.parts.length; pIdx++) {
     const part = project.parts[pIdx];
-    if (project.parts.length > 1 || part.title.trim()) {
+    if (project.parts.length > 1 && part.title.trim()) {
       bodyNodes.push(
         renderParagraphXml(part.title || `Part ${pIdx + 1}`, {
           style: 'Heading1',
@@ -211,10 +221,23 @@ function buildDocumentXml(project: BookProject): string {
             bodyNodes.push(renderParagraphXml('* * *', { align: 'center' }));
           } else if (block.startsWith('> ')) {
             bodyNodes.push(renderParagraphXml(block.replace(/^>\s?/gm, ''), { style: 'Quote' }));
+          } else if (block.startsWith('### ')) {
+            bodyNodes.push(renderParagraphXml(block.slice(4), { style: 'Heading2' }));
           } else if (block.startsWith('## ')) {
             bodyNodes.push(renderParagraphXml(block.slice(3), { style: 'Heading2' }));
           } else if (block.startsWith('# ')) {
             bodyNodes.push(renderParagraphXml(block.slice(2), { style: 'Heading1' }));
+          } else if (/^[-*]\s+/.test(block) || /^\d+\.\s+/.test(block)) {
+            const listLines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+            for (const line of listLines) {
+              const formattedLine = /^[-*]\s+/.test(line)
+                ? `• ${line.replace(/^[-*]\s+/, '')}`
+                : line;
+              const cleanLine = project.typography.smartTypography
+                ? applySmartTypography(formattedLine)
+                : formattedLine;
+              bodyNodes.push(renderParagraphXml(cleanLine));
+            }
           } else {
             const cleanText = project.typography.smartTypography ? applySmartTypography(block) : block;
             bodyNodes.push(renderParagraphXml(cleanText));

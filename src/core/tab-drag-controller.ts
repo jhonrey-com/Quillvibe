@@ -1188,6 +1188,10 @@ export class TabDragController {
         session.liveDetachCancelled = true;
         if (liveWindowLabel) {
           this.callbacks.onLiveDetachCancel?.(liveWindowLabel);
+        } else if (liveSpawnPromise) {
+          void liveSpawnPromise.then((resolvedLabel) => {
+            if (resolvedLabel) this.callbacks.onLiveDetachCancel?.(resolvedLabel);
+          });
         }
         this.callbacks.onMergeIntoWindow(targetWin.label, sourceTabId, insertionIndex);
         return;
@@ -1199,6 +1203,10 @@ export class TabDragController {
         }
         if (liveSpawnPromise) {
           void liveSpawnPromise.then((resolvedLabel) => {
+            if (!this.callbacks.getTabIds().includes(sourceTabId)) {
+              if (resolvedLabel) this.callbacks.onLiveDetachCancel?.(resolvedLabel);
+              return;
+            }
             if (resolvedLabel && this.callbacks.onLiveDetachCommit) {
               this.callbacks.onLiveDetachCommit(resolvedLabel, sourceTabId);
             } else {

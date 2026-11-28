@@ -126,6 +126,7 @@ let studioClipboard: Array<
 > = [];
 let sliderUndoBaseline: BookCoverConfig | null = null;
 let activeCoverKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+let activeCoverKeyUpHandler: ((e: KeyboardEvent) => void) | null = null;
 let activeCoverWheelHandler: ((e: WheelEvent) => void) | null = null;
 
 let savedStudioLeftScroll = 0;
@@ -723,7 +724,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           on: { click: () => openExportPopover(exportMenuBtn) },
         },
         icon('download', 13),
-        'Export ▾',
+        'Export',
+        icon('chevron-down', 12),
       )),
     ),
   );
@@ -3562,14 +3564,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   if (activeCoverKeyHandler) {
     window.removeEventListener('keydown', activeCoverKeyHandler);
   }
-  const onKeyUp = (e: KeyboardEvent) => {
+  if (activeCoverKeyUpHandler) {
+    window.removeEventListener('keyup', activeCoverKeyUpHandler);
+  }
+  activeCoverKeyUpHandler = (e: KeyboardEvent) => {
     if (e.code === 'Space') spaceHeld = false;
   };
   activeCoverKeyHandler = (e: KeyboardEvent) => {
     if (!document.body.contains(stageScroll)) {
-      window.removeEventListener('keydown', activeCoverKeyHandler!);
-      window.removeEventListener('keyup', onKeyUp);
+      if (activeCoverKeyHandler) window.removeEventListener('keydown', activeCoverKeyHandler);
+      if (activeCoverKeyUpHandler) window.removeEventListener('keyup', activeCoverKeyUpHandler);
       activeCoverKeyHandler = null;
+      activeCoverKeyUpHandler = null;
       return;
     }
     const ae = document.activeElement as HTMLElement | null;
@@ -3626,7 +3632,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     }
   };
   window.addEventListener('keydown', activeCoverKeyHandler);
-  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('keyup', activeCoverKeyUpHandler);
 
   attachContextMenu(stageScroll, () => [
     {

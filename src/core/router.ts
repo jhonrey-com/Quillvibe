@@ -116,7 +116,18 @@ export function readInitialBrowserRoute(isFirstWebVisit: boolean): RouteMatch {
   }
   const params = new URLSearchParams(window.location.search);
   const forwarded = params.get('qv_route');
-  const rawPath = forwarded || window.location.pathname;
+  let rawPath = window.location.pathname;
+  let forwardedSearch = '';
+  if (forwarded) {
+    const cleanForwarded = forwarded.split('#')[0] ?? forwarded;
+    const qIdx = cleanForwarded.indexOf('?');
+    if (qIdx >= 0) {
+      rawPath = cleanForwarded.slice(0, qIdx) || '/';
+      forwardedSearch = cleanForwarded.slice(qIdx + 1);
+    } else {
+      rawPath = cleanForwarded;
+    }
+  }
   const resolved = resolvePathToRoute(rawPath, isFirstWebVisit);
 
   if (
@@ -127,6 +138,11 @@ export function readInitialBrowserRoute(isFirstWebVisit: boolean): RouteMatch {
     try {
       const remainingParams = new URLSearchParams(window.location.search);
       remainingParams.delete('qv_route');
+      if (forwardedSearch) {
+        for (const [k, v] of new URLSearchParams(forwardedSearch).entries()) {
+          if (!remainingParams.has(k)) remainingParams.append(k, v);
+        }
+      }
       const remainingSearch = remainingParams.toString();
       const targetUrl = remainingSearch
         ? `${resolved.canonicalPath}?${remainingSearch}`

@@ -33,6 +33,18 @@ const PREV_QUILLVIBE_PROJECT_FILENAME: &str = "current-project.quillvibe";
 const LEGACY_PROJECT_FILENAME: &str = "current-project.bookvibe";
 const LIBRARY_FILENAME: &str = "quillvibe-library.json";
 const LEGACY_LIBRARY_FILENAME: &str = "bookvibe-library.json";
+const MAX_BOOK_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
+fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Failed inspecting file: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File exceeds maximum supported size ({} MB).",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    fs::read(path).map_err(|e| format!("Failed reading file: {e}"))
+}
 
 const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -131,7 +143,7 @@ fn read_validated_quillvibe_file(
         ));
     }
 
-    let bytes = fs::read(path).map_err(|e| format!("Failed reading file: {e}"))?;
+    let bytes = read_bounded_bytes(path, MAX_BOOK_FILE_BYTES)?;
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -187,7 +199,10 @@ fn write_atomic_bytes(target: &Path, payload: &[u8]) -> Result<(), String> {
     );
     let tmp_path = target.with_file_name(tmp_name);
     fs::write(&tmp_path, payload).map_err(|e| format!("Failed writing temp file: {e}"))?;
-    fs::rename(&tmp_path, target).map_err(|e| format!("Failed committing atomic save: {e}"))?;
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed committing atomic save: {e}"));
+    }
     Ok(())
 }
 
@@ -218,7 +233,10 @@ fn load_default_project(app: AppHandle) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let content = fs::read_to_string(&path).map_err(|e| format!("Cannot read saved project: {e}"))?;
+    let raw = read_bounded_bytes(&path, MAX_BOOK_FILE_BYTES)
+        .map_err(|e| format!("Cannot read saved project: {e}"))?;
+    let content =
+        String::from_utf8(raw).map_err(|_| String::from("Saved project is not valid UTF-8."))?;
     Ok(Some(content))
 }
 
@@ -243,7 +261,10 @@ fn load_book_library(app: AppHandle) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let content = fs::read_to_string(&path).map_err(|e| format!("Cannot read library: {e}"))?;
+    let raw = read_bounded_bytes(&path, MAX_BOOK_FILE_BYTES)
+        .map_err(|e| format!("Cannot read library: {e}"))?;
+    let content =
+        String::from_utf8(raw).map_err(|_| String::from("Library file is not valid UTF-8."))?;
     Ok(Some(content))
 }
 
@@ -387,7 +408,7 @@ fn export_generic_file(
     description: String,
 ) -> Result<Option<String>, String> {
     let clean_ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
-    let allowed = ["pdf", "epub", "docx", "md", "html", "txt", "rtf", "png", "svg", "json", "canvas", "qvext", "qvdesign"];
+    let allowed = ["pdf", "epub", "docx", "md", "csv", "html", "txt", "rtf", "png", "svg", "json", "canvas", "qvext", "qvdesign"];
     if !allowed.contains(&clean_ext.as_str()) {
         return Err(format!("Unsupported export extension: .{clean_ext}"));
     }
@@ -535,6 +556,9 @@ fn focus_desktop_window(app: AppHandle, label: String) -> Result<bool, String> {
 
 #[tauri::command]
 fn move_desktop_window(app: AppHandle, label: Option<String>, x: f64, y: f64) -> Result<(), String> {
+    if !x.is_finite() || !y.is_finite() || x.abs() > 32768.0 || y.abs() > 32768.0 {
+        return Err(String::from("Window coordinates out of bounds."));
+    }
     let target_label = label.unwrap_or_else(|| "main".to_string());
     if let Some(win) = app.get_webview_window(&target_label) {
         if win.is_maximized().unwrap_or(false) {
@@ -642,9 +666,45 @@ async fn open_book_in_new_window(
     Ok(label)
 }
 
+fn decode_file_uri_arg(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("file://localhost")
+        .or_else(|| trimmed.strip_prefix("file://"))?;
+    let bytes = rest.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                decoded.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let mut path_str = String::from_utf8(decoded).ok()?;
+    #[cfg(target_os = "windows")]
+    {
+        if path_str.starts_with('/') && path_str.as_bytes().get(2) == Some(&b':') {
+            path_str.remove(0);
+        }
+        path_str = path_str.replace('/', "\\");
+    }
+    Some(PathBuf::from(path_str))
+}
+
 fn find_startup_file_path_from_args() -> Option<PathBuf> {
     for arg in std::env::args_os().skip(1) {
-        let candidate = PathBuf::from(&arg);
+        let candidate = arg
+            .to_str()
+            .and_then(decode_file_uri_arg)
+            .unwrap_or_else(|| PathBuf::from(&arg));
         if candidate.is_file() && is_supported_quillvibe_path(&candidate) {
             return Some(candidate);
         }
@@ -726,11 +786,23 @@ fn start_single_instance_listener(app: AppHandle) {
     let rand_mix = hasher.finish();
     let token = format!("qv{:x}{:x}{:x}", std::process::id(), nanos, rand_mix);
     let lock_path = instance_lock_path();
-    let _ = fs::write(&lock_path, format!("{}\n{}\n", local_addr.port(), token));
+    let lock_payload = format!("{}\n{}\n", local_addr.port(), token);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&lock_path)
+        {
+            let _ = file.write_all(lock_payload.as_bytes());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fs::write(&lock_path, lock_payload);
     }
 
     std::thread::spawn(move || {

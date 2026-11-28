@@ -60,7 +60,7 @@ pub fn clamp_window_to_monitors(
     let rec_right = rec.x as i64 + rec.width as i64;
     let rec_bottom = rec.y as i64 + title_grab_h;
 
-    let intersects_any = monitors.iter().any(|m| {
+    let matching_monitor = monitors.iter().find(|m| {
         let m_right = m.x as i64 + m.width as i64;
         let m_bottom = m.y as i64 + m.height as i64;
         let overlap_x = (rec_right.min(m_right) - (rec.x as i64).max(m.x as i64)) >= min_visible_w;
@@ -68,7 +68,14 @@ pub fn clamp_window_to_monitors(
         overlap_x && overlap_y
     });
 
-    if !intersects_any {
+    if let Some(m) = matching_monitor {
+        rec.width = rec.width.min(m.width.max(640)).max(640);
+        rec.height = rec.height.min(m.height.max(520)).max(520);
+        let max_x = m.x + m.width.saturating_sub(140) as i32;
+        let max_y = m.y + m.height.saturating_sub(48) as i32;
+        rec.x = rec.x.max(m.x).min(max_x);
+        rec.y = rec.y.max(m.y).min(max_y);
+    } else {
         let primary = monitors[0];
         let clamped_w = rec.width.min(primary.width.max(640));
         let clamped_h = rec.height.min(primary.height.max(520));
@@ -98,7 +105,10 @@ pub fn save_window_state(app_data_dir: &Path, rec: &WindowStateRecord) -> Result
     let json = serde_json::to_string_pretty(rec)
         .map_err(|e| format!("Failed serializing window state: {e}"))?;
     fs::write(&tmp, json.as_bytes()).map_err(|e| format!("Failed writing window state temp: {e}"))?;
-    fs::rename(&tmp, target).map_err(|e| format!("Failed committing window state: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed committing window state: {e}"));
+    }
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import { clearStaleManuscriptSeal } from './identity';
 import { countWords, findSceneContext, isSceneLocked, newId } from './manuscript';
 import type { BookProject, SceneSnapshot } from './types';
 
@@ -61,6 +62,7 @@ export function restoreSnapshotToScene(
   });
   scene.content = snap.content;
   scene.updatedAt = new Date().toISOString();
+  clearStaleManuscriptSeal(next);
   return next;
 }
 

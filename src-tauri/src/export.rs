@@ -66,6 +66,49 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub fn sanitize_xhtml_fragment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let lower = input.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(rel_start) = lower[cursor..].find("<script") {
+        let start = cursor + rel_start;
+        out.push_str(&input[cursor..start]);
+        if let Some(rel_end) = lower[start..].find("</script>") {
+            cursor = start + rel_end + "</script>".len();
+        } else {
+            cursor = input.len();
+            break;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+pub fn current_utc_iso8601() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 pub fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -241,7 +284,7 @@ pub fn build_epub_bytes(payload: &EpubExportPayload) -> Result<Vec<u8>, String> 
 </body>
 </html>
 "#,
-            ch.xhtml_body
+            sanitize_xhtml_fragment(&ch.xhtml_body)
         );
 
         zip.start_file(format!("OEBPS/{href}"), deflated)
@@ -280,6 +323,7 @@ pub fn build_epub_bytes(payload: &EpubExportPayload) -> Result<Vec<u8>, String> 
     zip.write_all(nav_xhtml.as_bytes())
         .map_err(|e| format!("ZIP nav write error: {e}"))?;
 
+    let modified_iso = current_utc_iso8601();
     let opf = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
@@ -288,7 +332,7 @@ pub fn build_epub_bytes(payload: &EpubExportPayload) -> Result<Vec<u8>, String> 
     <dc:title>{title_esc}</dc:title>
     <dc:creator>{author_esc}</dc:creator>
     <dc:language>{lang_esc}</dc:language>
-    <meta property="dcterms:modified">2026-11-22T00:00:00Z</meta>
+    <meta property="dcterms:modified">{modified_iso}</meta>
   </metadata>
   <manifest>
 {manifest_items}  </manifest>

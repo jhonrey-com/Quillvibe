@@ -1,11 +1,11 @@
-const CACHE_NAME = 'quillvibe-offline-v1';
-const CORE_SHELL = ['/', '/start', '/write', '/course', '/help', '/manifest.webmanifest', '/logo.svg', '/icons/icon-192.png'];
+const CACHE_NAME = 'quillvibe-offline-v3.3.8';
+const CORE_SHELL = ['/', '/course/', '/help/', '/manifest.webmanifest', '/logo.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_SHELL).catch(() => undefined))
+      .then((cache) => Promise.allSettled(CORE_SHELL.map((url) => cache.add(url))))
       .then(() => self.skipWaiting()),
   );
 });

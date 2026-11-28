@@ -229,8 +229,9 @@ export class TabManager {
     try {
       const raw = window.localStorage.getItem(DESKTOP_TAB_ORDER_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Record<string, PersistedTabOrder>;
-      const entry = parsed?.[windowLabel];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const entry = (parsed as Record<string, PersistedTabOrder | undefined>)[windowLabel];
       if (!entry || !Array.isArray(entry.tabIds)) return null;
       const cleanIds = entry.tabIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
       if (cleanIds.length === 0) return null;
@@ -247,12 +248,23 @@ export class TabManager {
     if (!windowLabel || typeof window === 'undefined' || !window.localStorage) return;
     try {
       const raw = window.localStorage.getItem(DESKTOP_TAB_ORDER_STORAGE_KEY);
-      const map: Record<string, PersistedTabOrder> = raw ? (JSON.parse(raw) as Record<string, PersistedTabOrder>) : {};
-      map[windowLabel] = {
+      const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+      const map: Record<string, PersistedTabOrder> =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, PersistedTabOrder>)
+          : {};
+      const validKeys = Object.keys(map).filter((k) => k === windowLabel || !k.startsWith('quillvibe-win-'));
+      const dynamicKeys = Object.keys(map).filter((k) => k !== windowLabel && k.startsWith('quillvibe-win-'));
+      const keptDynamic = dynamicKeys.slice(-11);
+      const pruned: Record<string, PersistedTabOrder> = {};
+      for (const k of [...validKeys, ...keptDynamic]) {
+        if (map[k] && Array.isArray(map[k].tabIds)) pruned[k] = map[k];
+      }
+      pruned[windowLabel] = {
         tabIds: this.getTabIds(),
         activeTabId: this.activeTabId,
       };
-      window.localStorage.setItem(DESKTOP_TAB_ORDER_STORAGE_KEY, JSON.stringify(map));
+      window.localStorage.setItem(DESKTOP_TAB_ORDER_STORAGE_KEY, JSON.stringify(pruned));
     } catch {
       // Ignore storage quota errors
     }

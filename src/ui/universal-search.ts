@@ -3,12 +3,11 @@ import { isTauriRuntime } from '../core/bridge';
 import { getAllScenes } from '../core/manuscript';
 import { isTierAtLeast } from '../core/settings';
 import type { AppThemeId, ToolTier } from '../core/types';
-import { setCoursePageSelection } from '../views/course-page';
-import { HELP_FAQ_ARTICLES, setHelpPageArticle, setHelpPageSearch } from '../views/help-page';
 import { CONTROL_REFERENCE_ITEMS } from './controls-catalog';
 import { COURSE_MODULES } from './course';
 import { clearNode, el, icon, type IconName } from './dom';
 import { QUILLVIBE_ERROR_CATALOG } from './error-dialog';
+import { HELP_FAQ_ARTICLES, setHelpPageArticle } from '../views/help-page';
 
 type SearchScope = 'all' | 'tools' | 'course' | 'help' | 'book';
 export type SearchRuntimePlatform = 'desktop-app' | 'desktop-web' | 'mobile-web';
@@ -121,17 +120,16 @@ export interface SearchResultItem {
 const MODAL_ID = 'qv-universal-search-modal';
 
 function openCourseTarget(actions: AppActions, moduleId?: string, lessonId?: string): void {
-  setCoursePageSelection(moduleId, lessonId);
-  actions.setState({ activeView: 'course' }, true);
+  actions.openCoursePage(moduleId, lessonId);
 }
 
 function openHelpTarget(actions: AppActions, options: { articleId?: string; query?: string }): void {
   if (options.articleId) {
     setHelpPageArticle(options.articleId);
-  } else if (options.query) {
-    setHelpPageSearch(options.query);
+    actions.openHelpPage();
+  } else {
+    actions.openHelpPage(options.query ?? '');
   }
-  actions.setState({ activeView: 'help' }, true);
 }
 
 export function buildSearchCorpus(
@@ -306,7 +304,7 @@ export function buildSearchCorpus(
       minTier: 'basic',
       platforms: 'both',
       boost: 12,
-      run: () => actions.setState({ activeView: 'help' }, true),
+      run: () => actions.openHelpPage(),
     },
     {
       id: 'tool-settings',
@@ -327,7 +325,7 @@ export function buildSearchCorpus(
       minTier: 'basic',
       platforms: 'both',
       boost: 11,
-      run: () => actions.setState({ activeView: 'settings' }, true),
+      run: () => actions.openSettingsModal(),
     },
     {
       id: 'tool-extensions',
@@ -339,7 +337,7 @@ export function buildSearchCorpus(
       minTier: 'advanced',
       platforms: 'both',
       boost: 9,
-      run: () => actions.setState({ activeView: 'extensions' }, true),
+      run: () => actions.openExtensionsModal(),
     },
     {
       id: 'tool-theme',
@@ -779,6 +777,8 @@ export function openUniversalSearch(actions: AppActions, getState: () => AppStat
       renderResults();
       resultsEl.querySelector('.qv-usearch-row.is-selected')?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Enter') {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && activeEl.tagName === 'BUTTON') return;
       const target = visibleResults[activeIndex];
       if (target) {
         e.preventDefault();

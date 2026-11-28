@@ -1,4 +1,5 @@
 import type { AppActions } from '../core/app-context';
+import { getActiveSessionPermissions } from '../core/collab';
 import {
   SCENE_STATUS_LABELS,
   addSceneToChapter,
@@ -16,6 +17,9 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
   clearNode(container);
   const state = actions.getState();
   const { project, activeSceneId } = state;
+  const perms = getActiveSessionPermissions(project);
+  const canEditProse = perms.canEditProse;
+  const canExportFiles = perms.canExportFiles;
 
   let draggedSceneId: string | null = null;
 
@@ -24,6 +28,26 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
   for (const part of project.parts) {
     for (const chapter of part.chapters) {
       const chapBlock = el('section', { className: 'bv-cork-chapter' });
+
+      const addSceneBtn = el(
+        'button',
+        {
+          className: 'bv-mini-btn',
+          attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
+          on: {
+            click: () => {
+              if (!canEditProse) {
+                actions.notify('Read-only collaborator role: adding scenes is restricted.');
+                return;
+              }
+              const res = addSceneToChapter(actions.getState().project, chapter.id);
+              actions.mutateProject(() => res.project);
+            },
+          },
+        },
+        icon('plus', 12),
+        'Scene',
+      );
 
       const chapHead = el(
         'div',
@@ -38,21 +62,7 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
           el('span', { className: 'bv-mono-tag', text: `${getChapterWordCount(chapter)} words` }),
-          el(
-            'button',
-            {
-              className: 'bv-mini-btn',
-              attrs: { type: 'button' },
-              on: {
-                click: () => {
-                  const res = addSceneToChapter(actions.getState().project, chapter.id);
-                  actions.mutateProject(() => res.project);
-                },
-              },
-            },
-            icon('plus', 12),
-            'Scene',
-          ),
+          addSceneBtn,
         ),
       );
 
@@ -64,8 +74,14 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
 
         const statusSelect = el('select', {
           className: 'bv-select',
+          attrs: canEditProse ? {} : { disabled: true },
           on: {
             change: () => {
+              if (!canEditProse) {
+                statusSelect.value = scene.status;
+                actions.notify('Read-only collaborator role: scene status changes are restricted.');
+                return;
+              }
               const status = statusSelect.value as SceneStatus;
               actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { status }));
             },
@@ -79,12 +95,21 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
 
         const syn = el('textarea', {
           className: 'bv-cork-synopsis',
-          attrs: { placeholder: 'Scene summary card…' },
+          attrs: {
+            placeholder: 'Scene summary card…',
+            ...(canEditProse ? {} : { readonly: true }),
+          },
           on: {
-            change: () =>
+            change: () => {
+              if (!canEditProse) {
+                syn.value = scene.synopsis;
+                actions.notify('Read-only collaborator role: synopsis edits are restricted.');
+                return;
+              }
               actions.mutateProject((prev) =>
                 updateSceneInProject(prev, scene.id, { synopsis: syn.value }),
-              ),
+              );
+            },
           },
         });
         syn.value = scene.synopsis;
@@ -93,14 +118,18 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
           'article',
           {
             className: `bv-cork-card${scene.id === activeSceneId ? ' is-active' : ''}`,
-            attrs: { draggable: true },
+            attrs: { draggable: canEditProse },
             on: {
               dragstart: (e) => {
+                if (!canEditProse) {
+                  e.preventDefault();
+                  return;
+                }
                 draggedSceneId = scene.id;
                 e.dataTransfer?.setData('text/plain', scene.id);
               },
               dragover: (e) => {
-                if (!draggedSceneId || draggedSceneId === scene.id) return;
+                if (!canEditProse || !draggedSceneId || draggedSceneId === scene.id) return;
                 e.preventDefault();
                 card.classList.add('is-drop-target');
               },
@@ -108,7 +137,7 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
               drop: (e) => {
                 e.preventDefault();
                 card.classList.remove('is-drop-target');
-                if (!draggedSceneId || draggedSceneId === scene.id) return;
+                if (!canEditProse || !draggedSceneId || draggedSceneId === scene.id) return;
                 const moved = draggedSceneId;
                 draggedSceneId = null;
                 actions.mutateProject((prev) => moveScene(prev, moved, chapter.id, sIdx));
@@ -176,7 +205,14 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
               {
                 label: 'Export Scene (.qvscene)',
                 icon: 'file',
-                onSelect: () => void actions.exportAsExtension('.qvscene', { sceneId: scene.id }),
+                disabled: !canExportFiles,
+                onSelect: () => {
+                  if (!canExportFiles) {
+                    actions.notify('Export permission is restricted for your collaborator role.');
+                    return;
+                  }
+                  void actions.exportAsExtension('.qvscene', { sceneId: scene.id });
+                },
               },
             ],
           },
@@ -185,7 +221,14 @@ export function renderCorkboardView(container: HTMLElement, actions: AppActions)
             items: (['outline', 'draft', 'revision', 'final'] as SceneStatus[]).map((st) => ({
               label: SCENE_STATUS_LABELS[st],
               checked: scene.status === st,
-              onSelect: () => actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { status: st })),
+              disabled: !canEditProse,
+              onSelect: () => {
+                if (!canEditProse) {
+                  actions.notify('Read-only collaborator role: scene status changes are restricted.');
+                  return;
+                }
+                actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { status: st }));
+              },
             })),
           },
         ]);

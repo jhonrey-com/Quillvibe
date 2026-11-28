@@ -1,4 +1,5 @@
 import type { AppActions } from '../core/app-context';
+import { getActiveSessionPermissions } from '../core/collab';
 import {
   addChapterToPart,
   addPartToProject,
@@ -74,6 +75,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
   clearNode(container);
   const state = actions.getState();
   const { project, activeSceneId } = state;
+  const perms = getActiveSessionPermissions(project);
+  const canEditProse = perms.canEditProse;
+  const canExportFiles = perms.canExportFiles;
 
   let draggedSceneId: string | null = null;
 
@@ -89,9 +93,13 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
         {
           className: 'bv-mini-btn',
           tooltip: { title: 'Add Part', short: 'Append a new Part division to this book.' },
-          attrs: { type: 'button' },
+          attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
           on: {
             click: () => {
+              if (!canEditProse) {
+                actions.notify('Read-only collaborator role: structure edits are restricted.');
+                return;
+              }
               const res = addPartToProject(actions.getState().project);
               actions.mutateProject(() => res.project, false);
               actions.selectScene(res.sceneId, true);
@@ -107,9 +115,13 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
         {
           className: 'bv-mini-btn',
           tooltip: { title: 'Add Chapter', short: 'Add a new Chapter with starter scene.' },
-          attrs: { type: 'button' },
+          attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
           on: {
             click: () => {
+              if (!canEditProse) {
+                actions.notify('Read-only collaborator role: structure edits are restricted.');
+                return;
+              }
               const partId = project.parts[0]?.id ?? '';
               const res = addChapterToPart(actions.getState().project, partId);
               actions.mutateProject(() => res.project, false);
@@ -142,6 +154,10 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
       on: {
         dblclick: (e) => {
           e.stopPropagation();
+          if (!canEditProse) {
+            actions.notify('Read-only collaborator role: structure edits are restricted.');
+            return;
+          }
           if (part.locked) {
             actions.notify(`Unlock Part “${part.title}” before renaming.`);
             return;
@@ -155,6 +171,10 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
     });
 
     const triggerPartRename = () => {
+      if (!canEditProse) {
+        actions.notify('Read-only collaborator role: structure edits are restricted.');
+        return;
+      }
       if (part.locked) {
         actions.notify(`Unlock Part “${part.title}” before renaming.`);
         return;
@@ -199,7 +219,7 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
           {
             className: 'bv-icon-tiny',
             tooltip: { title: 'Rename Part', short: 'Edit the name of this Part division.' },
-            attrs: { type: 'button', 'aria-label': 'Rename Part' },
+            attrs: { type: 'button', 'aria-label': 'Rename Part', ...(canEditProse ? {} : { disabled: true }) },
             on: {
               click: (e) => {
                 e.stopPropagation();
@@ -219,10 +239,18 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                 ? 'Allow editing inside all chapters of this Part again.'
                 : 'Prevent accidental edits to finalized prose in this Part.',
             },
-            attrs: { type: 'button', 'aria-label': part.locked ? 'Unlock Part' : 'Lock Part' },
+            attrs: {
+              type: 'button',
+              'aria-label': part.locked ? 'Unlock Part' : 'Lock Part',
+              ...(canEditProse ? {} : { disabled: true }),
+            },
             on: {
               click: (e) => {
                 e.stopPropagation();
+                if (!canEditProse) {
+                  actions.notify('Read-only collaborator role: lock edits are restricted.');
+                  return;
+                }
                 actions.mutateProject((prev) => togglePartLock(prev, part.id));
                 actions.notify(part.locked ? `Unlocked Part “${part.title}”` : `Locked Part “${part.title}” (finalized)`);
               },
@@ -235,10 +263,14 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
           {
             className: 'bv-icon-tiny',
             tooltip: { title: 'Add Chapter to Part', short: 'Create a chapter inside this Part.' },
-            attrs: { type: 'button' },
+            attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
             on: {
               click: (e) => {
                 e.stopPropagation();
+                if (!canEditProse) {
+                  actions.notify('Read-only collaborator role: structure edits are restricted.');
+                  return;
+                }
                 const res = addChapterToPart(actions.getState().project, part.id);
                 actions.mutateProject(() => res.project, false);
                 actions.selectScene(res.sceneId, true);
@@ -257,13 +289,15 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
           {
             label: 'Rename Part',
             icon: 'quill',
-            disabled: Boolean(part.locked),
+            disabled: !canEditProse || Boolean(part.locked),
             onSelect: triggerPartRename,
           },
           {
             label: part.locked ? 'Unlock Part for Editing' : 'Lock Part (Final / Proofread)',
             icon: part.locked ? 'unlock' : 'lock',
+            disabled: !canEditProse,
             onSelect: () => {
+              if (!canEditProse) return;
               actions.mutateProject((prev) => togglePartLock(prev, part.id));
               actions.notify(part.locked ? `Unlocked Part “${part.title}”` : `Locked Part “${part.title}” (finalized)`);
             },
@@ -271,7 +305,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
           {
             label: 'Add Chapter to Part',
             icon: 'plus',
+            disabled: !canEditProse,
             onSelect: () => {
+              if (!canEditProse) return;
               const res = addChapterToPart(actions.getState().project, part.id);
               actions.mutateProject(() => res.project, false);
               actions.selectScene(res.sceneId, true);
@@ -294,6 +330,10 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
       );
 
       const triggerChapterRename = () => {
+        if (!canEditProse) {
+          actions.notify('Read-only collaborator role: structure edits are restricted.');
+          return;
+        }
         if (part.locked || chapter.locked) {
           actions.notify(`Unlock “${chapter.title}” before renaming.`);
           return;
@@ -321,7 +361,7 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
             className: 'bv-tree-row',
             on: {
               dragover: (e) => {
-                if (!draggedSceneId) return;
+                if (!canEditProse || !draggedSceneId) return;
                 e.preventDefault();
                 chapRow.classList.add('is-drop-target');
               },
@@ -329,7 +369,7 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               drop: (e) => {
                 e.preventDefault();
                 chapRow.classList.remove('is-drop-target');
-                if (!draggedSceneId) return;
+                if (!canEditProse || !draggedSceneId) return;
                 const movedId = draggedSceneId;
                 draggedSceneId = null;
                 actions.mutateProject((prev) => moveScene(prev, movedId, chapter.id));
@@ -377,7 +417,7 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 className: 'bv-icon-tiny',
                 tooltip: { title: 'Rename Chapter', short: 'Edit the name of this Chapter.' },
-                attrs: { type: 'button', 'aria-label': 'Rename Chapter' },
+                attrs: { type: 'button', 'aria-label': 'Rename Chapter', ...(canEditProse ? {} : { disabled: true }) },
                 on: {
                   click: (e) => {
                     e.stopPropagation();
@@ -397,10 +437,18 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                     ? 'Allow editing scenes in this chapter again.'
                     : 'Protect finalized proofread scenes in this chapter.',
                 },
-                attrs: { type: 'button', 'aria-label': chapter.locked ? 'Unlock Chapter' : 'Lock Chapter' },
+                attrs: {
+                  type: 'button',
+                  'aria-label': chapter.locked ? 'Unlock Chapter' : 'Lock Chapter',
+                  ...(canEditProse ? {} : { disabled: true }),
+                },
                 on: {
                   click: (e) => {
                     e.stopPropagation();
+                    if (!canEditProse) {
+                      actions.notify('Read-only collaborator role: lock edits are restricted.');
+                      return;
+                    }
                     actions.mutateProject((prev) => toggleChapterLock(prev, chapter.id));
                     actions.notify(chapter.locked ? `Unlocked “${chapter.title}”` : `Locked “${chapter.title}” (finalized)`);
                   },
@@ -413,10 +461,14 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 className: 'bv-icon-tiny',
                 tooltip: { title: 'Add Scene', short: 'Append a new scene to this chapter.' },
-                attrs: { type: 'button' },
+                attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
                 on: {
                   click: (e) => {
                     e.stopPropagation();
+                    if (!canEditProse) {
+                      actions.notify('Read-only collaborator role: structure edits are restricted.');
+                      return;
+                    }
                     const res = addSceneToChapter(actions.getState().project, chapter.id);
                     actions.mutateProject(() => res.project, false);
                     actions.selectScene(res.sceneId, true);
@@ -430,10 +482,14 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 className: 'bv-icon-tiny',
                 tooltip: { title: 'Delete Chapter', short: 'Remove this chapter and its scenes.' },
-                attrs: { type: 'button' },
+                attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
                 on: {
                   click: (e) => {
                     e.stopPropagation();
+                    if (!canEditProse) {
+                      actions.notify('Read-only collaborator role: structure edits are restricted.');
+                      return;
+                    }
                     if (part.chapters.length <= 1 && project.parts.length <= 1) {
                       actions.notify('A manuscript must contain at least one chapter.');
                       return;
@@ -468,13 +524,15 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 label: 'Rename Chapter',
                 icon: 'quill',
-                disabled: Boolean(part.locked || chapter.locked),
+                disabled: !canEditProse || Boolean(part.locked || chapter.locked),
                 onSelect: triggerChapterRename,
               },
               {
                 label: chapter.locked ? 'Unlock Chapter for Editing' : 'Lock Chapter (Final / Proofread)',
                 icon: chapter.locked ? 'unlock' : 'lock',
+                disabled: !canEditProse,
                 onSelect: () => {
+                  if (!canEditProse) return;
                   actions.mutateProject((prev) => toggleChapterLock(prev, chapter.id));
                   actions.notify(chapter.locked ? `Unlocked “${chapter.title}”` : `Locked “${chapter.title}” (finalized)`);
                 },
@@ -482,7 +540,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 label: 'Add Scene to Chapter',
                 icon: 'plus',
+                disabled: !canEditProse,
                 onSelect: () => {
+                  if (!canEditProse) return;
                   const res = addSceneToChapter(actions.getState().project, chapter.id);
                   actions.mutateProject(() => res.project, false);
                   actions.selectScene(res.sceneId, true);
@@ -491,7 +551,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               {
                 label: 'Add New Chapter',
                 icon: 'book',
+                disabled: !canEditProse,
                 onSelect: () => {
+                  if (!canEditProse) return;
                   const res = addChapterToPart(actions.getState().project, part.id);
                   actions.mutateProject(() => res.project, false);
                   actions.selectScene(res.sceneId, true);
@@ -519,8 +581,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                 label: 'Delete Chapter',
                 icon: 'trash',
                 danger: true,
-                disabled: part.chapters.length <= 1 && project.parts.length <= 1,
+                disabled: !canEditProse || (part.chapters.length <= 1 && project.parts.length <= 1),
                 onSelect: () => {
+                  if (!canEditProse) return;
                   const currentActiveId = actions.getState().activeSceneId;
                   const res = deleteChapterFromProject(actions.getState().project, chapter.id);
                   const activeStillExists = Boolean(currentActiveId && findSceneContext(res.project, currentActiveId));
@@ -546,15 +609,19 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
               'div',
               {
                 className: `bv-tree-row bv-tree-scene${scene.id === activeSceneId ? ' is-active' : ''}`,
-                attrs: { draggable: true },
+                attrs: { draggable: canEditProse },
                 on: {
                   click: () => actions.selectScene(scene.id, true),
                   dragstart: (e) => {
+                    if (!canEditProse) {
+                      e.preventDefault();
+                      return;
+                    }
                     draggedSceneId = scene.id;
                     e.dataTransfer?.setData('text/plain', scene.id);
                   },
                   dragover: (e) => {
-                    if (!draggedSceneId || draggedSceneId === scene.id) return;
+                    if (!canEditProse || !draggedSceneId || draggedSceneId === scene.id) return;
                     e.preventDefault();
                     sceneRow.classList.add('is-drop-target');
                   },
@@ -562,7 +629,7 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                   drop: (e) => {
                     e.preventDefault();
                     sceneRow.classList.remove('is-drop-target');
-                    if (!draggedSceneId || draggedSceneId === scene.id) return;
+                    if (!canEditProse || !draggedSceneId || draggedSceneId === scene.id) return;
                     const movedId = draggedSceneId;
                     draggedSceneId = null;
                     actions.mutateProject((prev) => moveScene(prev, movedId, chapter.id, sIdx));
@@ -592,10 +659,14 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                   {
                     className: 'bv-icon-tiny',
                     tooltip: { title: 'Export .qvscene', short: 'Save scene as standalone .qvscene file.' },
-                    attrs: { type: 'button' },
+                    attrs: { type: 'button', ...(canExportFiles ? {} : { disabled: true }) },
                     on: {
                       click: (e) => {
                         e.stopPropagation();
+                        if (!canExportFiles) {
+                          actions.notify('Export permission is restricted for your collaborator role.');
+                          return;
+                        }
                         void actions.exportAsExtension('.qvscene', { sceneId: scene.id });
                       },
                     },
@@ -607,10 +678,14 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                   {
                     className: 'bv-icon-tiny',
                     tooltip: { title: 'Delete Scene', short: 'Remove scene from this chapter.' },
-                    attrs: { type: 'button' },
+                    attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
                     on: {
                       click: (e) => {
                         e.stopPropagation();
+                        if (!canEditProse) {
+                          actions.notify('Read-only collaborator role: structure edits are restricted.');
+                          return;
+                        }
                         const currentActiveId = actions.getState().activeSceneId;
                         const res = deleteSceneFromProject(actions.getState().project, scene.id);
                         const activeStillExists = Boolean(currentActiveId && findSceneContext(res.project, currentActiveId));
@@ -655,7 +730,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                   {
                     label: 'Duplicate Scene',
                     icon: 'copy-layer',
+                    disabled: !canEditProse,
                     onSelect: () => {
+                      if (!canEditProse) return;
                       const copyId = newId('scene');
                       actions.mutateProject((prev) => {
                         const next = structuredClone(prev);
@@ -681,7 +758,11 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                   {
                     label: 'Export Standalone (.qvscene)',
                     icon: 'file',
-                    onSelect: () => void actions.exportAsExtension('.qvscene', { sceneId: scene.id }),
+                    disabled: !canExportFiles,
+                    onSelect: () => {
+                      if (!canExportFiles) return;
+                      void actions.exportAsExtension('.qvscene', { sceneId: scene.id });
+                    },
                   },
                 ],
               },
@@ -691,7 +772,9 @@ export function renderBinder(container: HTMLElement, actions: AppActions): void 
                     label: 'Delete Scene',
                     icon: 'trash',
                     danger: true,
+                    disabled: !canEditProse,
                     onSelect: () => {
+                      if (!canEditProse) return;
                       const currentActiveId = actions.getState().activeSceneId;
                       const res = deleteSceneFromProject(actions.getState().project, scene.id);
                       const activeStillExists = Boolean(currentActiveId && findSceneContext(res.project, currentActiveId));

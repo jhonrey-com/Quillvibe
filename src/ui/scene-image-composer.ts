@@ -1,6 +1,7 @@
 import type { AppActions } from '../core/app-context';
 import { removeImageBackgroundClient } from '../core/bg-remove';
-import { updateSceneInProject } from '../core/manuscript';
+import { getActiveSessionPermissions } from '../core/collab';
+import { isSceneLocked, updateSceneInProject } from '../core/manuscript';
 import {
   WRAP_MODE_LABELS,
   computeSnappedImagePosition,
@@ -25,7 +26,22 @@ export async function addImageFilesToScene(
   actions: AppActions,
   anchorParagraph = 0,
 ): Promise<void> {
-  const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
+  const project = actions.getState().project;
+  const perms = getActiveSessionPermissions(project);
+  if (!perms.canEditProse) {
+    actions.notify('Read-only collaborator role: adding images is restricted.');
+    return;
+  }
+  const lockState = isSceneLocked(project, sceneId);
+  if (lockState.locked) {
+    actions.notify(
+      lockState.reason ? `${lockState.reason}. Unlock before adding images.` : 'Unlock before adding images.',
+    );
+    return;
+  }
+  const list = Array.from(files).filter(
+    (f) => f.type.startsWith('image/') || (!f.type && /\.(png|jpe?g|webp|gif)$/i.test(f.name)),
+  );
   if (list.length === 0) return;
 
   try {
@@ -90,6 +106,11 @@ export function renderSceneImageComposer(
 ): HTMLElement | null {
   const images = scene.images ?? [];
   if (images.length === 0) return null;
+
+  const currentProject = actions.getState().project;
+  const canEditImages =
+    getActiveSessionPermissions(currentProject).canEditProse &&
+    !isSceneLocked(currentProject, scene.id).locked;
 
   if (!images.some((img) => img.id === selectedImageId)) {
     selectedImageId = images[0].id;
@@ -168,9 +189,10 @@ export function renderSceneImageComposer(
       'select',
       {
         className: 'bv-select',
-        attrs: { 'aria-label': 'Image text wrap layout' },
+        attrs: { 'aria-label': 'Image text wrap layout', ...(canEditImages ? {} : { disabled: true }) },
         on: {
           change: () => {
+            if (!canEditImages) return;
             const nextMode = wrapSelect.value as SceneImageWrapMode;
             mutateSceneImages(actions, scene.id, (list) =>
               list.map((it) => (it.id === activeImg.id ? { ...it, wrapMode: nextMode } : it)),
@@ -190,9 +212,10 @@ export function renderSceneImageComposer(
       'select',
       {
         className: 'bv-select',
-        attrs: { 'aria-label': 'Anchor paragraph for text wrap' },
+        attrs: { 'aria-label': 'Anchor paragraph for text wrap', ...(canEditImages ? {} : { disabled: true }) },
         on: {
           change: () => {
+            if (!canEditImages) return;
             const pIdx = Math.max(0, Number(paraSelect.value) || 0);
             mutateSceneImages(actions, scene.id, (list) =>
               list.map((it) => (it.id === activeImg.id ? { ...it, anchorParagraph: pIdx } : it)),
@@ -217,10 +240,12 @@ export function renderSceneImageComposer(
         step: snapToGridEnabled ? 12 : 4,
         value: activeImg.widthPx,
         'aria-label': 'Image width',
+        ...(canEditImages ? {} : { disabled: true }),
       },
       style: { width: '96px' },
       on: {
         input: () => {
+          if (!canEditImages) return;
           const w = Number(widthSlider.value) || 240;
           const aspect = activeImg.heightPx / Math.max(1, activeImg.widthPx);
           const h = Math.max(64, Math.round(w * aspect));
@@ -234,7 +259,10 @@ export function renderSceneImageComposer(
           const cardEl = host.querySelector<HTMLElement>(`[data-scene-img-id="${activeImg.id}"]`);
           if (cardEl) cardEl.style.width = `${w}px`;
         },
-        change: () => actions.setState({}, true),
+        change: () => {
+          if (!canEditImages) return;
+          actions.setState({}, true);
+        },
       },
     });
 
@@ -247,10 +275,12 @@ export function renderSceneImageComposer(
         value: activeImg.bgTolerance ?? 44,
         title: 'Background removal sensitivity',
         'aria-label': 'Background removal tolerance',
+        ...(canEditImages ? {} : { disabled: true }),
       },
       style: { width: '74px' },
       on: {
         change: async () => {
+          if (!canEditImages) return;
           const tol = Number(tolSlider.value) || 44;
           if (!activeImg.bgRemoved) {
             mutateSceneImages(
@@ -284,9 +314,10 @@ export function renderSceneImageComposer(
     const bgBtn = el('button', {
       className: `bv-mini-btn${activeImg.bgRemoved ? ' is-active' : ''}`,
       text: activeImg.bgRemoved ? 'Restore Original' : 'Remove Background',
-      attrs: { type: 'button' },
+      attrs: { type: 'button', ...(canEditImages ? {} : { disabled: true }) },
       on: {
         click: async () => {
+          if (!canEditImages) return;
           if (activeImg.bgRemoved && activeImg.originalDataUrl) {
             mutateSceneImages(actions, scene.id, (list) =>
               list.map((it) =>
@@ -341,9 +372,11 @@ export function renderSceneImageComposer(
         value: activeImg.caption ?? '',
         placeholder: 'Image caption (optional)…',
         'aria-label': 'Image caption',
+        ...(canEditImages ? {} : { readonly: true }),
       },
       on: {
         change: () => {
+          if (!canEditImages) return;
           const cap = captionInput.value.trim();
           mutateSceneImages(actions, scene.id, (list) =>
             list.map((it) => (it.id === activeImg.id ? { ...it, caption: cap } : it)),
@@ -356,9 +389,10 @@ export function renderSceneImageComposer(
       'button',
       {
         className: 'bv-mini-btn',
-        attrs: { type: 'button', 'aria-label': 'Remove image from scene' },
+        attrs: { type: 'button', 'aria-label': 'Remove image from scene', ...(canEditImages ? {} : { disabled: true }) },
         on: {
           click: () => {
+            if (!canEditImages) return;
             mutateSceneImages(actions, scene.id, (list) => list.filter((it) => it.id !== activeImg.id));
             actions.notify('Removed image from scene');
           },
@@ -425,7 +459,7 @@ export function renderSceneImageComposer(
     // Drag to reposition, snap to grid/elements, and auto-relocate text across paragraphs
     fig.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement)?.closest('.qv-scene-img-resize')) return;
-      if (e.button !== 0) return;
+      if (e.button !== 0 || !canEditImages) return;
       selectedImageId = item.id;
       const startX = e.clientX;
       const startY = e.clientY;
@@ -531,6 +565,7 @@ export function renderSceneImageComposer(
     resizeHandle.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
+      if (!canEditImages) return;
       selectedImageId = item.id;
       const startX = e.clientX;
       const origW = item.widthPx;

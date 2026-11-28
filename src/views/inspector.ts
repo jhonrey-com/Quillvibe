@@ -5,6 +5,7 @@ import {
   acceptSceneAnnotation,
   addSceneAnnotation,
   dismissSceneAnnotation,
+  getActiveSessionPermissions,
 } from '../core/collab';
 import {
   SCENE_STATUS_LABELS,
@@ -18,6 +19,10 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
   const restoreScroll = preserveScrollPositions(container, ['.bv-inspector-scroll']);
   clearNode(container);
   const state = actions.getState();
+  const perms = getActiveSessionPermissions(state.project);
+  const canEditProse = perms.canEditProse;
+  const canReview = perms.canEditProse || perms.canProofreadOnly;
+  const canExportFiles = perms.canExportFiles;
   const ctx = findSceneContext(state.project, state.activeSceneId);
 
   const head = el(
@@ -42,8 +47,16 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
             {
               className: 'bv-mini-btn',
               tooltip: { title: 'Export .qvscene', short: 'Save this scene alone as a protected .qvscene file.' },
-              attrs: { type: 'button' },
-              on: { click: () => void actions.exportAsExtension('.qvscene', { sceneId: ctx.scene.id }) },
+              attrs: { type: 'button', ...(canExportFiles ? {} : { disabled: true }) },
+              on: {
+                click: () => {
+                  if (!canExportFiles) {
+                    actions.notify('Export permission is restricted for your collaborator role.');
+                    return;
+                  }
+                  void actions.exportAsExtension('.qvscene', { sceneId: ctx.scene.id });
+                },
+              },
             },
             icon('file', 11),
             '.qvscene',
@@ -64,8 +77,14 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
 
   const statusSelect = el('select', {
     className: 'bv-input',
+    attrs: canEditProse ? {} : { disabled: true },
     on: {
       change: () => {
+        if (!canEditProse) {
+          statusSelect.value = scene.status;
+          actions.notify('Read-only collaborator role: scene metadata edits are restricted.');
+          return;
+        }
         const status = statusSelect.value as SceneStatus;
         actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { status }));
       },
@@ -82,9 +101,20 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
 
   const targetInput = el('input', {
     className: 'bv-input',
-    attrs: { type: 'number', min: 0, step: 100, value: scene.wordTarget },
+    attrs: {
+      type: 'number',
+      min: 0,
+      step: 100,
+      value: scene.wordTarget,
+      ...(canEditProse ? {} : { disabled: true }),
+    },
     on: {
       change: () => {
+        if (!canEditProse) {
+          targetInput.value = String(scene.wordTarget);
+          actions.notify('Read-only collaborator role: scene metadata edits are restricted.');
+          return;
+        }
         const parsed = Math.max(0, Number(targetInput.value) || 0);
         actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { wordTarget: parsed }));
       },
@@ -93,55 +123,108 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
 
   const povInput = el('input', {
     className: 'bv-input',
-    attrs: { type: 'text', value: scene.pov, placeholder: 'Point of view' },
+    attrs: {
+      type: 'text',
+      value: scene.pov,
+      placeholder: 'Point of view',
+      ...(canEditProse ? {} : { disabled: true }),
+    },
     on: {
-      change: () =>
-        actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { pov: povInput.value })),
+      change: () => {
+        if (!canEditProse) {
+          povInput.value = scene.pov;
+          actions.notify('Read-only collaborator role: scene metadata edits are restricted.');
+          return;
+        }
+        actions.mutateProject((prev) => updateSceneInProject(prev, scene.id, { pov: povInput.value }));
+      },
     },
   });
 
   const locInput = el('input', {
     className: 'bv-input',
-    attrs: { type: 'text', value: scene.location, placeholder: 'Setting / Place' },
+    attrs: {
+      type: 'text',
+      value: scene.location,
+      placeholder: 'Setting / Place',
+      ...(canEditProse ? {} : { disabled: true }),
+    },
     on: {
-      change: () =>
+      change: () => {
+        if (!canEditProse) {
+          locInput.value = scene.location;
+          actions.notify('Read-only collaborator role: scene metadata edits are restricted.');
+          return;
+        }
         actions.mutateProject((prev) =>
           updateSceneInProject(prev, scene.id, { location: locInput.value }),
-        ),
+        );
+      },
     },
   });
 
   const timeInput = el('input', {
     className: 'bv-input',
-    attrs: { type: 'text', value: scene.timeline, placeholder: 'Day 1, Morning' },
+    attrs: {
+      type: 'text',
+      value: scene.timeline,
+      placeholder: 'Day 1, Morning',
+      ...(canEditProse ? {} : { disabled: true }),
+    },
     on: {
-      change: () =>
+      change: () => {
+        if (!canEditProse) {
+          timeInput.value = scene.timeline;
+          actions.notify('Read-only collaborator role: scene metadata edits are restricted.');
+          return;
+        }
         actions.mutateProject((prev) =>
           updateSceneInProject(prev, scene.id, { timeline: timeInput.value }),
-        ),
+        );
+      },
     },
   });
 
   const synopsisBox = el('textarea', {
     className: 'bv-textarea',
-    attrs: { rows: 3, placeholder: 'One-sentence scene purpose…' },
+    attrs: {
+      rows: 3,
+      placeholder: 'One-sentence scene purpose…',
+      ...(canEditProse ? {} : { readonly: true }),
+    },
     on: {
-      change: () =>
+      change: () => {
+        if (!canEditProse) {
+          synopsisBox.value = scene.synopsis;
+          actions.notify('Read-only collaborator role: scene synopsis edits are restricted.');
+          return;
+        }
         actions.mutateProject((prev) =>
           updateSceneInProject(prev, scene.id, { synopsis: synopsisBox.value }),
-        ),
+        );
+      },
     },
   });
   synopsisBox.value = scene.synopsis;
 
   const notesBox = el('textarea', {
     className: 'bv-textarea',
-    attrs: { rows: 3, placeholder: 'Continuity & research notes…' },
+    attrs: {
+      rows: 3,
+      placeholder: 'Continuity & research notes…',
+      ...(canEditProse ? {} : { readonly: true }),
+    },
     on: {
-      change: () =>
+      change: () => {
+        if (!canEditProse) {
+          notesBox.value = scene.notes;
+          actions.notify('Read-only collaborator role: scene note edits are restricted.');
+          return;
+        }
         actions.mutateProject((prev) =>
           updateSceneInProject(prev, scene.id, { notes: notesBox.value }),
-        ),
+        );
+      },
     },
   });
   notesBox.value = scene.notes;
@@ -253,8 +336,16 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
         {
           className: 'bv-mini-btn',
           text: '+ Capture',
-          attrs: { type: 'button' },
-          on: { click: () => actions.createSnapshot() },
+          attrs: { type: 'button', ...(canEditProse ? {} : { disabled: true }) },
+          on: {
+            click: () => {
+              if (!canEditProse) {
+                actions.notify('Read-only collaborator role: creating snapshots is restricted.');
+                return;
+              }
+              actions.createSnapshot();
+            },
+          },
         },
       ),
     ),
@@ -348,9 +439,23 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
             el('button', {
               className: 'bv-mini-btn',
               text: ann.quote && ann.suggestion ? 'Accept Edit' : 'Resolve',
-              attrs: { type: 'button' },
+              attrs: {
+                type: 'button',
+                ...(ann.quote && ann.suggestion
+                  ? canEditProse
+                    ? {}
+                    : { disabled: true }
+                  : canReview
+                    ? {}
+                    : { disabled: true }),
+              },
               on: {
                 click: () => {
+                  const needsProseEdit = Boolean(ann.quote && ann.suggestion);
+                  if (needsProseEdit ? !canEditProse : !canReview) {
+                    actions.notify('Permission restricted for your collaborator role.');
+                    return;
+                  }
                   const res = acceptSceneAnnotation(
                     actions.getState().project,
                     scene.id,
@@ -368,12 +473,17 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
             el('button', {
               className: 'bv-mini-btn',
               text: 'Dismiss',
-              attrs: { type: 'button' },
+              attrs: { type: 'button', ...(canReview ? {} : { disabled: true }) },
               on: {
-                click: () =>
+                click: () => {
+                  if (!canReview) {
+                    actions.notify('Permission restricted for your collaborator role.');
+                    return;
+                  }
                   actions.mutateProject((prev) =>
                     dismissSceneAnnotation(prev, scene.id, ann.id),
-                  ),
+                  );
+                },
               },
             }),
           ),
@@ -411,10 +521,14 @@ export function renderInspector(container: HTMLElement, actions: AppActions): vo
         {
           className: 'bv-mini-btn',
           text: `+ Add Note as ${activeReviewerName}`,
-          attrs: { type: 'button' },
+          attrs: { type: 'button', ...(canReview ? {} : { disabled: true }) },
           style: { justifyContent: 'center' },
           on: {
             click: () => {
+              if (!canReview) {
+                actions.notify('Permission restricted for your collaborator role.');
+                return;
+              }
               if (!noteInput.value.trim() && !quoteInput.value.trim()) {
                 actions.notify('Enter a note or quoted phrase first.');
                 return;

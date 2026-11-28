@@ -267,6 +267,13 @@ const LAST_OPENED_BOOK_STORAGE_KEY = 'quillvibe.lastOpenedBookId.v1';
 const DETACH_HANDOFF_STORAGE_KEY = 'quillvibe.detachHandoff.v1';
 let lastOpenedBookId = starter.id;
 let lastTabBarRenderSig = '';
+const deletedBookIds = new Set<string>();
+
+function sanitizeCssFontStack(stack: string): string {
+  const cleaned = stack.replace(/[;{}()<>\\/\n\r]/g, '').trim().slice(0, 160);
+  return cleaned || 'Georgia, serif';
+}
+
 let pendingDetachHandoffEditorState: {
   sceneId: string;
   scrollTop: number;
@@ -463,7 +470,7 @@ function captureTabHandoffPayload(tabId: string): DetachHandoffPayload | null {
   const isCurrent = state.project.id === tabId;
   const proseEl = isCurrent ? mainStageEl?.querySelector<HTMLTextAreaElement>('.bv-prose-textarea') : null;
   return {
-    project: targetBook,
+    project: stripPrivateAuthorSecrets(targetBook),
     activeView: isCurrent ? state.activeView : 'editor',
     activeSceneId: isCurrent ? state.activeSceneId : getAllScenes(targetBook)[0]?.scene.id ?? '',
     editorSubMode: isCurrent ? state.editorSubMode : 'draft',
@@ -586,7 +593,7 @@ const tabDragController = new TabDragController({
     }
     if (state.project.id === tabId) {
       state.library = upsertBookInLibrary(state.library, state.project);
-      windowSync?.broadcastBookUpdated(state.project.id, state.project);
+      windowSync?.broadcastBookUpdated(state.project.id, stripPrivateAuthorSecrets(state.project));
     }
     windowSync?.sendTabDropIntoWindow(targetWindowLabel, tabId, insertionIndex);
     void focusDesktopWindow(targetWindowLabel);
@@ -664,28 +671,37 @@ function syncWindowAndDocumentTitle(): void {
               ? isTauriRuntime()
                 ? 'Quillvibe - Help, Course & Manual'
                 : 'Help, Course & Manual — Quillvibe'
-              : formatAppWindowTitle(
-              state.settings,
-              state.project,
-              state.activeView,
-              state.typesetSubTab,
-              isTauriRuntime(),
-            );
+              : state.activeTabId === EXTENSIONS_TAB_ID || state.activeView === 'extensions'
+                ? isTauriRuntime()
+                  ? 'Quillvibe - Extensions & File Formats'
+                  : 'Extensions & File Formats — Quillvibe'
+                : formatAppWindowTitle(
+                state.settings,
+                state.project,
+                state.activeView,
+                state.typesetSubTab,
+                isTauriRuntime(),
+              );
   if (typeof document !== 'undefined') {
     document.title = title;
     if (!isTauriRuntime()) {
       const isCourse = state.activeView === 'course';
       const isHelp = state.activeView === 'help';
       const isDev = state.activeView === 'developer';
+      const isSettings = state.activeView === 'settings';
+      const isManual = state.activeView === 'manual';
+      const isExtensions = state.activeView === 'extensions';
       const metaDesc = document.querySelector<HTMLMetaElement>('meta[name="description"]');
       if (metaDesc) {
         metaDesc.content = isCourse
-          ? 'Take the free 10-module, 28-lesson Quillvibe Book Writing & Publishing Course online. Learn drafting, story bibles, proofreading marks, interior print typesetting, book cover design, and EPUB 3 / PDF publishing.'
+          ? 'Take the free 23-module, 71-lesson Quillvibe Book Writing & Publishing Course online. Learn drafting, story bibles, proofreading marks, interior print typesetting, book cover design, and EPUB 3 / PDF publishing.'
           : isHelp
             ? 'Complete Quillvibe Help Center, FAQ, and QV-xxx error code guide for writers across web and desktop.'
             : isDev
               ? 'Official developer portal for building, validating, and testing sandboxed .qvext extension add-ons for Quillvibe.'
-              : 'Quillvibe is a free, open-source book writing studio and free 10-module Book Writing & Publishing Course. Draft manuscripts, organize story bibles, proofread with 15 copyediting marks, design covers, and export Print PDF and EPUB 3 offline.';
+              : isExtensions
+                ? 'Browse official Quillvibe extension formats and install sandboxed .qvext add-ons offline.'
+                : 'Quillvibe is a free, open-source book writing studio and free 23-module Book Writing & Publishing Course. Draft manuscripts, organize story bibles, proofread with 15 copyediting marks, design covers, and export Print PDF and EPUB 3 offline.';
       }
       const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
       if (canonical) {
@@ -695,7 +711,13 @@ function syncWindowAndDocumentTitle(): void {
             ? 'https://quillvibe.jhonrey.com/help'
             : isDev
               ? 'https://quillvibe.jhonrey.com/developer'
-              : 'https://quillvibe.jhonrey.com/';
+              : isSettings
+                ? 'https://quillvibe.jhonrey.com/settings'
+                : isManual
+                  ? 'https://quillvibe.jhonrey.com/manual'
+                  : isExtensions
+                    ? 'https://quillvibe.jhonrey.com/extensions'
+                    : 'https://quillvibe.jhonrey.com/';
       }
     }
   }
@@ -813,9 +835,9 @@ function schedulePersist(options?: { authoritativeLibrary?: boolean }): void {
       try {
         const diskLib = safeJsonParse<BookLibraryState>(rawLib);
         if (Array.isArray(diskLib.books) && diskLib.books.length > 0) {
-          const mergedBooks = diskLib.books.map((b) =>
-            b.id === state.project.id ? state.project : b,
-          );
+          const mergedBooks = diskLib.books
+            .filter((b) => !deletedBookIds.has(b.id))
+            .map((b) => (b.id === state.project.id ? state.project : b));
           if (!mergedBooks.some((b) => b.id === state.project.id)) {
             mergedBooks.push(state.project);
           }
@@ -843,7 +865,7 @@ function schedulePersist(options?: { authoritativeLibrary?: boolean }): void {
       };
       window.localStorage.setItem('quillvibe.library.v2', JSON.stringify(safeLib));
     } catch {
-      // Ignore storage quota errors
+      // Fallback handled by async persistLibrary (IndexedDB / Tauri) below
     }
   }
   state.saveStatusLabel = 'Saving…';
@@ -860,9 +882,9 @@ function schedulePersist(options?: { authoritativeLibrary?: boolean }): void {
         try {
           const latestLib = safeJsonParse<BookLibraryState>(latestRaw);
           if (Array.isArray(latestLib.books) && latestLib.books.length > 0) {
-            const merged = latestLib.books.map((b) =>
-              b.id === state.project.id ? state.project : b,
-            );
+            const merged = latestLib.books
+              .filter((b) => !deletedBookIds.has(b.id))
+              .map((b) => (b.id === state.project.id ? state.project : b));
             if (!merged.some((b) => b.id === state.project.id)) merged.push(state.project);
             libToWrite = { activeBookId: state.project.id, books: sortLibraryBooksByLatest(merged) };
           }
@@ -877,7 +899,16 @@ function schedulePersist(options?: { authoritativeLibrary?: boolean }): void {
       books: libToWrite.books.map(stripPrivateAuthorSecrets),
     };
     const serializedLib = JSON.stringify(safeLibToWrite);
-    await Promise.all([persistProject(serializedBook), persistLibrary(serializedLib)]);
+    const [bookOk, libOk] = await Promise.all([
+      persistProject(serializedBook),
+      persistLibrary(serializedLib),
+    ]);
+    if (!bookOk && !libOk) {
+      state.saveStatusLabel = 'Storage Full — Export .qv';
+      if (saveStatusEl) saveStatusEl.textContent = state.saveStatusLabel;
+      actions.notify('Storage is full. Export your book as .qv immediately to preserve changes.');
+      return;
+    }
     state.saveStatusLabel = 'Saved';
     if (saveStatusEl) saveStatusEl.textContent = state.saveStatusLabel;
   }, state.settings.autoSaveDelayMs || 320);
@@ -1753,6 +1784,22 @@ const actions: AppActions = {
     const prevEditorSubMode = state.editorSubMode;
     Object.assign(state, patch);
 
+    if (
+      patch.activeView &&
+      (patch.activeView === 'editor' ||
+        patch.activeView === 'corkboard' ||
+        patch.activeView === 'outline' ||
+        patch.activeView === 'bible' ||
+        patch.activeView === 'graph' ||
+        patch.activeView === 'typeset') &&
+      isNonBookTabId(state.activeTabId) &&
+      state.project?.id
+    ) {
+      tabManager.openTab(state.project.id, { activate: true });
+      syncTabsFromManager(true);
+      renderDesktopTabBar();
+    }
+
     if (patch.activeView && patch.activeView !== prevView) {
       destroyActiveTour();
       // Auto-collapse Binder & Inspector when opening full-stage or dedicated pages, restore when leaving
@@ -1862,13 +1909,13 @@ const actions: AppActions = {
     }
   },
 
-  updateActiveSceneTextQuietly(field, value) {
+  updateActiveSceneTextQuietly(field, value, coalesceMs = 900) {
     if (!isApplyingHistory) {
       const activeTitle = findSceneContext(state.project, state.activeSceneId)?.scene.title || 'Scene';
       projectHistory.pushSnapshot(
         state.project,
         field === 'content' ? `${activeTitle} prose` : `${activeTitle} title`,
-        900,
+        coalesceMs,
       );
     }
     if (field === 'content') {
@@ -1894,6 +1941,11 @@ const actions: AppActions = {
   },
 
   selectScene(sceneId, switchToEditor = true) {
+    if (isNonBookTabId(state.activeTabId) && state.project?.id) {
+      tabManager.openTab(state.project.id, { activate: true });
+      syncTabsFromManager(true);
+      renderDesktopTabBar();
+    }
     actions.setState(
       {
         activeSceneId: sceneId,
@@ -1934,6 +1986,11 @@ const actions: AppActions = {
   },
 
   openBibleEntry(category, entryId) {
+    if (isNonBookTabId(state.activeTabId) && state.project?.id) {
+      tabManager.openTab(state.project.id, { activate: true });
+      syncTabsFromManager(true);
+      renderDesktopTabBar();
+    }
     actions.setState(
       {
         activeView: 'bible',
@@ -2071,7 +2128,11 @@ const actions: AppActions = {
     if (!isEmptyTabId(state.activeTabId)) {
       const syncedLib = upsertBookInLibrary(state.library, state.project);
       state.library = syncedLib;
-      await persistLibrary(JSON.stringify(syncedLib));
+      const safeLib: BookLibraryState = {
+        ...syncedLib,
+        books: syncedLib.books.map(stripPrivateAuthorSecrets),
+      };
+      await persistLibrary(JSON.stringify(safeLib));
     }
     const targetId = bookId?.trim() ? bookId.trim() : EMPTY_TAB_PREFIX;
     const targetBook =
@@ -2216,10 +2277,21 @@ const actions: AppActions = {
   },
 
   replaceLibrary(library: BookLibraryState) {
+    const prevIds = new Set(state.library.books.map((b) => b.id));
     const sortedLib: BookLibraryState = {
       activeBookId: library.activeBookId,
       books: sortLibraryBooksByLatest(library.books),
     };
+    const nextIds = new Set(sortedLib.books.map((b) => b.id));
+    for (const oldId of prevIds) {
+      if (!nextIds.has(oldId)) {
+        deletedBookIds.add(oldId);
+        windowSync?.broadcastBookDeleted(oldId);
+      }
+    }
+    for (const id of nextIds) {
+      deletedBookIds.delete(id);
+    }
     state.library = sortedLib;
     state.project = getActiveBookFromLibrary(sortedLib);
     rememberLastBook(state.project.id);
@@ -2452,7 +2524,10 @@ const actions: AppActions = {
     const trim = TRIM_SPECS[typo.trimSize] ?? TRIM_SPECS['6x9'];
     const identity = ensureAuthorIdentity(project);
     const penName = identity.penName || project.author;
-    const font = resolveEffectiveFontCss(typo.fontFamily, typo.customFontFamily);
+    const font = sanitizeCssFontStack(resolveEffectiveFontCss(typo.fontFamily, typo.customFontFamily));
+    const fontSizePt = Math.max(7, Math.min(36, Number(typo.fontSizePt) || 11));
+    const lineHeight = Math.max(1.0, Math.min(3.0, Number(typo.lineHeight) || 1.45));
+    const marginInches = Math.max(0.2, Math.min(2.5, Number(typo.marginInches) || 0.75));
     const showPageNumbers = typo.includePageNumbers !== false;
     const { tocEntries, pages } = computeBookPagination(project);
 
@@ -2462,8 +2537,8 @@ const actions: AppActions = {
     const pageStyle = document.createElement('style');
     pageStyle.id = 'qv-print-page-style';
     pageStyle.textContent = `@page { size: ${trim.cssPageSize}; margin: 0; }
-      #qv-print-mount { font-family: ${font}; font-size: ${typo.fontSizePt}pt; line-height: ${typo.lineHeight}; }
-      #qv-print-mount .qv-print-sheet { width: ${trim.widthIn}in; height: ${trim.heightIn}in; padding: ${typo.marginInches}in; }`;
+      #qv-print-mount { font-family: ${font}; font-size: ${fontSizePt}pt; line-height: ${lineHeight}; }
+      #qv-print-mount .qv-print-sheet { width: ${trim.widthIn}in; height: ${trim.heightIn}in; padding: ${marginInches}in; }`;
 
     const mount = el('div', { id: 'qv-print-mount', className: 'qv-print-mount' });
     for (const sheet of pages) {
@@ -2598,6 +2673,12 @@ const actions: AppActions = {
       schedulePersist();
       syncWindowAndDocumentTitle();
       renderActiveView();
+      requestAnimationFrame(() => {
+        const proseFocus = mainStageEl?.querySelector<HTMLElement>(
+          '.bv-prose-rich[contenteditable="true"], .bv-prose-textarea',
+        );
+        proseFocus?.focus({ preventScroll: true });
+      });
       actions.notify(`Undid ${prev.label}`);
       return true;
     } finally {
@@ -2620,6 +2701,12 @@ const actions: AppActions = {
       schedulePersist();
       syncWindowAndDocumentTitle();
       renderActiveView();
+      requestAnimationFrame(() => {
+        const proseFocus = mainStageEl?.querySelector<HTMLElement>(
+          '.bv-prose-rich[contenteditable="true"], .bv-prose-textarea',
+        );
+        proseFocus?.focus({ preventScroll: true });
+      });
       actions.notify(`Redid ${next.label}`);
       return true;
     } finally {
@@ -4051,6 +4138,7 @@ async function bootstrap(): Promise<void> {
     getStartupOpenedFile(),
   ]);
 
+  let recoveredCorruptLib = false;
   if (savedLibJson) {
     try {
       const parsedLib = safeJsonParse<BookLibraryState>(savedLibJson);
@@ -4062,7 +4150,12 @@ async function bootstrap(): Promise<void> {
         state.project = getActiveBookFromLibrary(state.library);
       }
     } catch {
-      // Fallback cleanly to single project load
+      recoveredCorruptLib = true;
+      try {
+        window.localStorage?.setItem('quillvibe.library.corruptBackup', savedLibJson);
+      } catch {
+        // Ignore storage quota issues when writing backup
+      }
     }
   } else {
     const saved = await loadPersistedProject();
@@ -4191,6 +4284,7 @@ async function bootstrap(): Promise<void> {
       renderTabDropIndicator(null);
     },
     onRemoteBookUpdated: (bookId, remoteProject) => {
+      if (deletedBookIds.has(bookId)) return;
       const normalized = normalizeProjectDefaults(remoteProject);
       const exists = state.library.books.some((b) => b.id === bookId);
       state.library = {
@@ -4203,10 +4297,15 @@ async function bootstrap(): Promise<void> {
         isApplyingRemoteSync = true;
         try {
           const proseEl = mainStageEl?.querySelector<HTMLTextAreaElement>('.bv-prose-textarea');
+          const richEl = mainStageEl?.querySelector<HTMLElement>('.bv-prose-rich[contenteditable="true"]');
           const prevStart = proseEl?.selectionStart ?? 0;
           const prevEnd = proseEl?.selectionEnd ?? 0;
-          const prevScroll = proseEl?.scrollTop ?? 0;
-          const wasFocused = Boolean(proseEl && document.activeElement === proseEl);
+          const prevScroll = proseEl?.scrollTop ?? richEl?.scrollTop ?? 0;
+          const wasFocused = Boolean(
+            (proseEl && document.activeElement === proseEl) ||
+              (richEl && (document.activeElement === richEl || richEl.contains(document.activeElement))),
+          );
+          const prevScene = findSceneContext(state.project, state.activeSceneId)?.scene;
           state.project = normalized;
           if (bookTitleInputEl && bookTitleInputEl.value !== normalized.title) {
             bookTitleInputEl.value = normalized.title;
@@ -4223,6 +4322,18 @@ async function bootstrap(): Promise<void> {
               proseEl.scrollTop = prevScroll;
             }
             updateWordCountersOnly();
+          } else if (state.activeView === 'editor' && richEl) {
+            const ctx = findSceneContext(state.project, state.activeSceneId);
+            const hasPendingLocalInput = wasFocused && persistTimer !== null;
+            if (
+              ctx &&
+              !hasPendingLocalInput &&
+              (prevScene?.content !== ctx.scene.content || prevScene?.title !== ctx.scene.title)
+            ) {
+              renderActiveView();
+            } else {
+              updateWordCountersOnly();
+            }
           } else {
             renderActiveView();
           }
@@ -4233,6 +4344,35 @@ async function bootstrap(): Promise<void> {
         }
       }
       renderDesktopTabBar();
+    },
+    onRemoteBookDeleted: (bookId) => {
+      if (!bookId) return;
+      deletedBookIds.add(bookId);
+      const nextBooks = state.library.books.filter((b) => b.id !== bookId);
+      state.library = {
+        activeBookId:
+          state.library.activeBookId === bookId
+            ? (nextBooks[0]?.id ?? '')
+            : state.library.activeBookId,
+        books: sortLibraryBooksByLatest(nextBooks),
+      };
+      tabManager.closeTab(bookId);
+      syncTabsFromManager(true);
+      if (state.project.id === bookId) {
+        if (state.library.books.length > 0) {
+          actions.switchBook(state.library.books[0].id);
+        } else {
+          const fresh = createEmptyBookProject('Untitled Book', 'Author');
+          state.library = { activeBookId: fresh.id, books: [fresh] };
+          state.project = fresh;
+          tabManager.openTab(fresh.id, { activate: true });
+          syncTabsFromManager(true);
+          renderDesktopTabBar();
+          renderActiveView();
+        }
+      } else {
+        renderDesktopTabBar();
+      }
     },
     onTabTransferredAway: (bookId) => {
       tabDragController.handleTabRemoved(bookId);
@@ -4311,6 +4451,22 @@ async function bootstrap(): Promise<void> {
       actions.notify('Combined tab into this window');
     },
     onMergeRequested: (targetWindowId) => {
+      if (persistTimer !== null) {
+        window.clearTimeout(persistTimer);
+        persistTimer = null;
+        if (!isEmptyTabId(state.activeTabId)) {
+          state.library = upsertBookInLibrary(state.library, state.project);
+          const safeLib: BookLibraryState = {
+            ...state.library,
+            books: state.library.books.map(stripPrivateAuthorSecrets),
+          };
+          void persistProject(serializeExtensionFile('.qv', state.project));
+          void persistLibrary(JSON.stringify(safeLib));
+        }
+      }
+      if (!isNonBookTabId(state.activeTabId)) {
+        windowSync?.broadcastBookUpdated(state.project.id, stripPrivateAuthorSecrets(state.project));
+      }
       const myBooks = tabManager.getTabIds().filter((id) => !isNonBookTabId(id));
       windowSync?.sendMergeOffer(targetWindowId, myBooks);
     },
@@ -4345,17 +4501,42 @@ async function bootstrap(): Promise<void> {
 
   // Keep library books synchronized across parallel desktop windows without overwriting active edits
   if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', () => {
+      if (persistTimer !== null && !isEmptyTabId(state.activeTabId)) {
+        window.clearTimeout(persistTimer);
+        persistTimer = null;
+        try {
+          const updatedLib = upsertBookInLibrary(state.library, state.project);
+          const safeLib: BookLibraryState = {
+            ...updatedLib,
+            books: updatedLib.books.map(stripPrivateAuthorSecrets),
+          };
+          window.localStorage?.setItem('quillvibe.library.v2', JSON.stringify(safeLib));
+          void persistProject(serializeExtensionFile('.qv', state.project));
+          void persistLibrary(JSON.stringify(safeLib));
+        } catch {
+          // Ignore quota issues during unload
+        }
+      }
+    });
+
     window.addEventListener('storage', (ev) => {
       if (ev.key !== 'quillvibe.library.v2' || !ev.newValue) return;
       try {
         const externalLib = safeJsonParse<BookLibraryState>(ev.newValue);
         if (!Array.isArray(externalLib.books) || externalLib.books.length === 0) return;
-        const merged = externalLib.books.map((b) =>
-          !isEmptyTabId(state.activeTabId) && b.id === state.project.id
-            ? state.project
-            : normalizeProjectDefaults(b),
-        );
-        if (!isEmptyTabId(state.activeTabId) && !merged.some((b) => b.id === state.project.id)) {
+        const merged = externalLib.books
+          .filter((b) => !deletedBookIds.has(b.id))
+          .map((b) =>
+            !isEmptyTabId(state.activeTabId) && b.id === state.project.id
+              ? state.project
+              : normalizeProjectDefaults(b),
+          );
+        if (
+          !isEmptyTabId(state.activeTabId) &&
+          !deletedBookIds.has(state.project.id) &&
+          !merged.some((b) => b.id === state.project.id)
+        ) {
           merged.push(state.project);
         }
         const mergedIds = new Set(merged.map((b) => b.id));
@@ -4389,13 +4570,14 @@ async function bootstrap(): Promise<void> {
   }
 
   let forceSplashFromRoute = false;
+  let mobileRouteCoerced = false;
   if (!isTauriRuntime()) {
     const initialSearchQ = new URLSearchParams(window.location.search).get('q');
     const initialRoute = readInitialBrowserRoute(!hasSeenSplash);
     const effTier = getEffectiveTier();
-    state.activeView = allowedViewsForTier(effTier).includes(initialRoute.view)
-      ? initialRoute.view
-      : 'editor';
+    const viewAllowedOnTier = allowedViewsForTier(effTier).includes(initialRoute.view);
+    state.activeView = viewAllowedOnTier ? initialRoute.view : 'editor';
+    mobileRouteCoerced = !viewAllowedOnTier && isSmallMobileViewport();
     if (initialRoute.view === 'help' && initialSearchQ) {
       setHelpPageSearch(initialSearchQ);
     }
@@ -4409,21 +4591,30 @@ async function bootstrap(): Promise<void> {
       initialRoute.showStartSplash &&
       initialRoute.view !== 'course' &&
       initialRoute.view !== 'help' &&
-      initialRoute.view !== 'developer';
+      initialRoute.view !== 'developer' &&
+      initialRoute.view !== 'settings' &&
+      initialRoute.view !== 'manual' &&
+      initialRoute.view !== 'extensions';
 
     window.addEventListener('popstate', () => {
       const nextRoute = readInitialBrowserRoute(false);
+      if (nextRoute.view === 'help') {
+        const popQ = new URLSearchParams(window.location.search).get('q');
+        setHelpPageSearch(popQ ?? '');
+      }
       suppressNextBrowserPush = true;
+      const nextAllowed = allowedViewsForTier(getEffectiveTier()).includes(nextRoute.view);
       actions.setState(
         {
-          activeView: allowedViewsForTier(getEffectiveTier()).includes(nextRoute.view)
-            ? nextRoute.view
-            : 'editor',
+          activeView: nextAllowed ? nextRoute.view : 'editor',
           ...(nextRoute.typesetSubTab ? { typesetSubTab: nextRoute.typesetSubTab } : {}),
           ...(nextRoute.editorSubMode ? { editorSubMode: nextRoute.editorSubMode } : {}),
         },
         true,
       );
+      if (!nextAllowed && isSmallMobileViewport()) {
+        actions.notify('Switched to Focused writing mode on mobile screen.');
+      }
     });
   }
 
@@ -4451,8 +4642,18 @@ async function bootstrap(): Promise<void> {
     state.showInspector = false;
   }
 
+  if (forceSplashFromRoute) {
+    maybeRunFirstLaunchSplash(actions, true);
+  }
+
   buildShell(root);
   wireGlobalShortcutsAndDrop();
+
+  if (recoveredCorruptLib) {
+    actions.notify('Recovered startup workspace; backup of unreadable library JSON saved locally.');
+  } else if (mobileRouteCoerced) {
+    actions.notify('Switched to Focused writing mode on mobile screen.');
+  }
 
   // Open startup file AFTER shell is mounted (fixes desktop .qvscene/.qv startup crash)
   if (startupFile) {
@@ -4506,15 +4707,19 @@ async function bootstrap(): Promise<void> {
   }
 
   if (
+    !forceSplashFromRoute &&
     state.activeView !== 'landing' &&
     state.activeView !== 'course' &&
     state.activeView !== 'help' &&
     state.activeView !== 'developer' &&
+    state.activeView !== 'settings' &&
+    state.activeView !== 'manual' &&
+    state.activeView !== 'extensions' &&
     !skipSplashFromWindow &&
     !startupFile
   ) {
-    maybeRunFirstLaunchSplash(actions, forceSplashFromRoute);
-  } else if (!isNonBookTabId(state.activeTabId)) {
+    maybeRunFirstLaunchSplash(actions, false);
+  } else if (!forceSplashFromRoute && !isNonBookTabId(state.activeTabId)) {
     window.setTimeout(() => maybeNotifySharedBook(state.project.id), 300);
   }
 }

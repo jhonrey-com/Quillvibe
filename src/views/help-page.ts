@@ -171,7 +171,7 @@ export const HELP_FAQ_ARTICLES: readonly HelpFaqArticle[] = [
       'Website version (https://quillvibe.jhonrey.com): Runs immediately with no download or OS installer prompts. Click Save periodically to download a .qv backup to your device.',
       'Desktop app (Windows .msi/.exe, macOS Universal .dmg, Linux .AppImage/.deb/.rpm): Adds automatic saving straight to disk, stacked book tabs, unlimited multi-window editing, F11 Immersive Fullscreen HUD with clock/alarm, local Wi-Fi PIN sync, Bluetooth transfer, and double-click file opening.',
       'Because Quillvibe is a new open-source project without a paid commercial app-store certificate, Windows/Mac/Linux may display an unrecognized publisher warning on install. You can either allow it or use the browser version instead.',
-      'Free Book Writing Course (/course): Available on both website and desktop with 14 modules, 43 lessons, screenshots, and interactive checks.',
+      'Free Book Writing Course (/course): Available on both website and desktop with 23 modules, 71 lessons, screenshots, and interactive checks.',
     ],
     keywords: 'website desktop difference installer warning smartscreen windows mac linux course academy',
   },
@@ -197,6 +197,8 @@ export function setHelpPageSearch(query?: string): void {
     if (/^qv-\d+/i.test(helpSearchQuery)) {
       helpCategoryFilter = 'Common Errors & Codes';
       expandedErrorCodes.add(helpSearchQuery.toUpperCase());
+    } else if (helpSearchQuery.length > 0) {
+      helpCategoryFilter = 'All';
     }
   }
 }
@@ -386,6 +388,19 @@ export function renderHelpPageView(container: HTMLElement, actions: AppActions):
     on: {
       input: () => {
         helpSearchQuery = searchInput.value;
+        if (!isTauriRuntime() && typeof window !== 'undefined' && window.location.protocol !== 'file:') {
+          try {
+            const url = new URL(window.location.href);
+            if (helpSearchQuery.trim()) {
+              url.searchParams.set('q', helpSearchQuery.trim());
+            } else {
+              url.searchParams.delete('q');
+            }
+            window.history.replaceState({}, '', url.pathname + url.search);
+          } catch {
+            // Ignore restricted history APIs
+          }
+        }
         renderHelpPageView(container, actions);
         const restored = container.querySelector<HTMLInputElement>('.qv-help-search-main');
         if (restored) {

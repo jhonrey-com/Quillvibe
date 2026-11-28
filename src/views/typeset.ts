@@ -9,6 +9,7 @@ import { getAllAvailableFontChoices, resolveEffectiveFontCss } from '../core/fon
 import { QUILLVIBE_EXTENSIONS } from '../core/extensions';
 import {
   checkBookOriginDevice,
+  clearStaleManuscriptSeal,
   ensureAuthorIdentity,
   generateAuthorKeyPair,
   sealWorkCopyright,
@@ -172,12 +173,12 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
   const titleIn = el('input', {
     className: 'bv-input',
     attrs: { type: 'text', value: project.title },
-    on: { change: () => actions.mutateProject((p) => ({ ...p, title: titleIn.value })) },
+    on: { change: () => actions.mutateProject((p) => clearStaleManuscriptSeal({ ...p, title: titleIn.value })) },
   });
   const subIn = el('input', {
     className: 'bv-input',
     attrs: { type: 'text', value: project.subtitle },
-    on: { change: () => actions.mutateProject((p) => ({ ...p, subtitle: subIn.value })) },
+    on: { change: () => actions.mutateProject((p) => clearStaleManuscriptSeal({ ...p, subtitle: subIn.value })) },
   });
   const authorIn = el('input', {
     className: 'bv-input',
@@ -188,7 +189,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
           const next = normalizeProjectDefaults(p);
           next.author = authorIn.value;
           next.authorIdentity!.penName = authorIn.value;
-          return next;
+          return clearStaleManuscriptSeal(next);
         }),
     },
   });
@@ -971,6 +972,16 @@ function renderPublishReadinessTab(container: HTMLElement, actions: AppActions):
           },
           icon('download', 14),
           'Export Interior PDF (.pdf)',
+        ),
+        el(
+          'button',
+          {
+            className: 'bv-btn',
+            attrs: { type: 'button' },
+            on: { click: () => void actions.exportDocx() },
+          },
+          icon('file', 14),
+          'Word Document (.docx)',
         ),
         el(
           'button',

@@ -363,6 +363,16 @@ export interface AuthorKeyCheckResult {
   reason?: string;
 }
 
+/**
+ * Clears any stale manuscript seal after prose/metadata mutates so post-sign drafts stay clean until re-signed.
+ */
+export function clearStaleManuscriptSeal(project: BookProject): BookProject {
+  if (project.authorIdentity?.manuscriptDigest) {
+    project.authorIdentity.manuscriptDigest = '';
+  }
+  return project;
+}
+
 export async function verifyProjectAuthorKeyIntegrity(
   project: BookProject,
 ): Promise<AuthorKeyCheckResult> {
@@ -391,55 +401,65 @@ export async function verifyProjectAuthorKeyIntegrity(
     };
   }
 
-  if (identity.manuscriptDigest && identity.manuscriptDigest.includes('.')) {
-    if (!identity.publicKeyJwk || typeof crypto === 'undefined' || !crypto.subtle) {
-      return {
-        ok: false,
-        reason: 'Signed manuscript seal cannot be verified without a valid EC public key.',
-      };
-    }
+  if (identity.manuscriptDigest) {
     const [digestHex, sigHex] = identity.manuscriptDigest.split('.');
-    if (!sigHex || sigHex.length < 64) {
-      return { ok: false, reason: 'Invalid Author Key signature length.' };
-    }
-    try {
-      const parsedPub = JSON.parse(identity.publicKeyJwk) as JsonWebKey;
-      if (parsedPub.kty !== 'EC') {
-        return {
-          ok: false,
-          reason: 'Signed manuscript seal requires an ECDSA P-256 public key.',
-        };
-      }
-      const pubKey = await crypto.subtle.importKey(
-        'jwk',
-        parsedPub,
-        { name: 'ECDSA', namedCurve: 'P-256' },
-        false,
-        ['verify'],
-      );
-      const sigBytes = hexToBytes(sigHex);
-      const sigCopy = new Uint8Array(sigBytes.byteLength);
-      sigCopy.set(sigBytes);
-      const msgBytes = new TextEncoder().encode(digestHex);
-      const msgCopy = new Uint8Array(msgBytes.byteLength);
-      msgCopy.set(msgBytes);
-      const validSig = await crypto.subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        pubKey,
-        sigCopy.buffer,
-        msgCopy.buffer,
-      );
-      if (!validSig) {
-        return {
-          ok: false,
-          reason: 'Cryptographic ECDSA author seal verification failed.',
-        };
-      }
-    } catch {
+    const expectedDigest = await computeSha256Hex(buildCanonicalManuscriptText(project));
+    if (!digestHex || digestHex !== expectedDigest) {
       return {
         ok: false,
-        reason: 'Malformed public Author Key JWK.',
+        reason: 'Signed manuscript digest does not match current manuscript contents.',
       };
+    }
+
+    if (identity.manuscriptDigest.includes('.')) {
+      if (!identity.publicKeyJwk || typeof crypto === 'undefined' || !crypto.subtle) {
+        return {
+          ok: false,
+          reason: 'Signed manuscript seal cannot be verified without a valid EC public key.',
+        };
+      }
+      if (!sigHex || sigHex.length < 64) {
+        return { ok: false, reason: 'Invalid Author Key signature length.' };
+      }
+      try {
+        const parsedPub = JSON.parse(identity.publicKeyJwk) as JsonWebKey;
+        if (parsedPub.kty !== 'EC') {
+          return {
+            ok: false,
+            reason: 'Signed manuscript seal requires an ECDSA P-256 public key.',
+          };
+        }
+        const pubKey = await crypto.subtle.importKey(
+          'jwk',
+          parsedPub,
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['verify'],
+        );
+        const sigBytes = hexToBytes(sigHex);
+        const sigCopy = new Uint8Array(sigBytes.byteLength);
+        sigCopy.set(sigBytes);
+        const msgBytes = new TextEncoder().encode(digestHex);
+        const msgCopy = new Uint8Array(msgBytes.byteLength);
+        msgCopy.set(msgBytes);
+        const validSig = await crypto.subtle.verify(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          pubKey,
+          sigCopy.buffer,
+          msgCopy.buffer,
+        );
+        if (!validSig) {
+          return {
+            ok: false,
+            reason: 'Cryptographic ECDSA author seal verification failed.',
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          reason: 'Malformed public Author Key JWK.',
+        };
+      }
     }
   }
 

@@ -48,7 +48,7 @@ export interface AppActions {
   setState(patch: Partial<AppState>, rerender?: boolean): void;
   updateSettings(patch: Partial<QuillvibeSettings>): void;
   mutateProject(updater: (prev: BookProject) => BookProject, rerender?: boolean): void;
-  updateActiveSceneTextQuietly(field: 'title' | 'content', value: string): void;
+  updateActiveSceneTextQuietly(field: 'title' | 'content', value: string, coalesceMs?: number): void;
   selectScene(sceneId: string, switchToEditor?: boolean): void;
   returnToWriting(): void;
   openBibleEntry(category: BibleCategory, entryId: string): void;

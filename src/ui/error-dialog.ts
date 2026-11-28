@@ -150,6 +150,8 @@ export interface ShowErrorDialogOptions {
 
 let activeErrorDialogOpen = false;
 let globalHandlersInstalled = false;
+let lastGlobalErrorKey = '';
+let lastGlobalErrorAt = 0;
 
 export function showErrorDialog(options: ShowErrorDialogOptions): void {
   if (typeof document === 'undefined') return;
@@ -162,8 +164,17 @@ export function showErrorDialog(options: ShowErrorDialogOptions): void {
   document.getElementById('qv-error-dialog-backdrop')?.remove();
   activeErrorDialogOpen = true;
 
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+
   const close = () => {
     activeErrorDialogOpen = false;
+    window.removeEventListener('keydown', onKeyDown, true);
     backdrop.remove();
   };
 
@@ -294,20 +305,33 @@ export function showErrorDialog(options: ShowErrorDialogOptions): void {
   );
 
   document.body.appendChild(backdrop);
+  window.addEventListener('keydown', onKeyDown, true);
 }
 
 export function installGlobalErrorHandlers(onOpenHelp?: (query: string) => void): void {
   if (typeof window === 'undefined' || globalHandlersInstalled) return;
   globalHandlersInstalled = true;
 
+  const shouldDedupe = (key: string): boolean => {
+    const now = Date.now();
+    if (key === lastGlobalErrorKey && now - lastGlobalErrorAt < 1500) {
+      return true;
+    }
+    lastGlobalErrorKey = key;
+    lastGlobalErrorAt = now;
+    return false;
+  };
+
   window.addEventListener('error', (ev) => {
     if (activeErrorDialogOpen) return;
     const msg = ev.message || 'An unexpected error occurred in Quillvibe.';
     if (msg.includes('ResizeObserver loop')) return;
     const isQuota = /quota|storage/i.test(msg);
+    const code = isQuota ? 'QV-501' : 'QV-502';
+    if (shouldDedupe(`${code}:${msg}`)) return;
     const details = ev.error instanceof Error ? ev.error.stack || ev.error.message : `${ev.filename || ''}:${ev.lineno || 0}`;
     showErrorDialog({
-      code: isQuota ? 'QV-501' : 'QV-502',
+      code,
       message: msg,
       details,
       onOpenHelp,
@@ -325,9 +349,11 @@ export function installGlobalErrorHandlers(onOpenHelp?: (query: string) => void)
           : 'An unexpected background operation failed.';
     if (/AbortError|ResizeObserver/i.test(msg)) return;
     const isQuota = /quota|storage/i.test(msg);
+    const code = isQuota ? 'QV-501' : 'QV-503';
+    if (shouldDedupe(`${code}:${msg}`)) return;
     const details = reason instanceof Error ? reason.stack || reason.message : String(reason ?? '');
     showErrorDialog({
-      code: isQuota ? 'QV-501' : 'QV-503',
+      code,
       message: msg,
       details,
       onOpenHelp,

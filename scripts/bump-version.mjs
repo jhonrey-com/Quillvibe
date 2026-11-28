@@ -141,6 +141,22 @@ if (isStable) {
     .replace(/(### Live Screenshots \()`v\d+\.\d+\.\d+`(\))/g, `$1\`v${nextVersion}\`$2`)
     .replace(/(GitHub Releases \(<code>)v\d+\.\d+\.\d+(<\/code>\))/g, `$1v${nextVersion}$2`);
   writeFileSync(readmePath, updatedReadme, 'utf8');
+
+  const swPath = resolve(rootDir, 'public/sw.js');
+  const swText = readFileSync(swPath, 'utf8');
+  const updatedSw = swText.replace(
+    /quillvibe-offline-v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?/g,
+    `quillvibe-offline-v${nextVersion}`,
+  );
+  writeFileSync(swPath, updatedSw, 'utf8');
+
+  const faqPath = resolve(rootDir, 'docs/FAQ-AND-CONTROLS.md');
+  const faqText = readFileSync(faqPath, 'utf8');
+  const updatedFaq = faqText.replace(
+    /(`v\d+\.\d+\.\d+`\))/,
+    `\`v${nextVersion}\`)`,
+  );
+  writeFileSync(faqPath, updatedFaq, 'utf8');
 }
 
 console.log(

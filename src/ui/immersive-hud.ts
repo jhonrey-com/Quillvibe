@@ -212,7 +212,7 @@ export function mountImmersiveHud(
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     e.preventDefault();
   };
-  window.addEventListener('pointermove', (e) => {
+  const onWindowPointerMove = (e: PointerEvent) => {
     if (!draggingHud) return;
     const maxX = Math.max(8, window.innerWidth - Math.max(160, hudEl.offsetWidth) - 8);
     const maxY = Math.max(8, window.innerHeight - Math.max(34, hudEl.offsetHeight) - 8);
@@ -221,8 +221,8 @@ export function mountImmersiveHud(
     hudEl.style.left = `${nextX}px`;
     hudEl.style.top = `${nextY}px`;
     hudEl.style.transform = 'translate3d(0, 0, 0)';
-  });
-  window.addEventListener('pointerup', () => {
+  };
+  const onWindowPointerUp = () => {
     if (!draggingHud) return;
     draggingHud = false;
     hudEl.classList.remove('is-dragging');
@@ -231,7 +231,9 @@ export function mountImmersiveHud(
       immersiveHudX: Math.round(rect.left),
       immersiveHudY: Math.round(rect.top),
     });
-  });
+  };
+  window.addEventListener('pointermove', onWindowPointerMove);
+  window.addEventListener('pointerup', onWindowPointerUp);
 
   const wallClockEl = el('span', { className: 'qv-imm-clock', text: formatWallClock() });
   const wallDateEl = el('span', { className: 'qv-imm-metric', text: formatWallDate() });
@@ -912,6 +914,8 @@ export function mountImmersiveHud(
     destroy: () => {
       window.clearInterval(clockInterval);
       window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
       unsub();
       hudEl.remove();
       topStripHoverZone.remove();

@@ -49,6 +49,33 @@ export function parseInlineMarkdownRuns(input: string): InlineRun[] {
       });
     };
 
+    const findClosingAsterisks = (from: number, delimLen: 1 | 2 | 3): number => {
+      let oddSingle = false;
+      let oddDouble = false;
+      let p = from;
+      while (p < text.length) {
+        if (text[p] === '\n') return -1;
+        if (text[p] !== '*') {
+          p++;
+          continue;
+        }
+        let runLen = 0;
+        while (p + runLen < text.length && text[p + runLen] === '*') runLen++;
+        if (delimLen === 3 && runLen >= 3) return p;
+        if (delimLen === 2) {
+          if (runLen === 2) return p;
+          if (runLen >= 3) return oddSingle ? p + runLen - 2 : p;
+          oddSingle = !oddSingle;
+        } else if (delimLen === 1) {
+          if (runLen === 1) return p;
+          if (runLen >= 3) return oddDouble ? p + runLen - 1 : p;
+          oddDouble = !oddDouble;
+        }
+        p += runLen;
+      }
+      return -1;
+    };
+
     let idx = 0;
     while (idx < text.length) {
       if (text.startsWith('<u>', idx)) {
@@ -70,8 +97,8 @@ export function parseInlineMarkdownRuns(input: string): InlineRun[] {
         }
       }
       if (text.startsWith('***', idx)) {
-        const close = text.indexOf('***', idx + 3);
-        if (close > idx + 3 && !text.slice(idx + 3, close).includes('\n')) {
+        const close = findClosingAsterisks(idx + 3, 3);
+        if (close > idx + 3) {
           const inner = parseRec(text.slice(idx + 3, close), { ...style, bold: true, italic: true });
           inner.forEach((r) => pushRun(r.text, r));
           idx = close + 3;
@@ -79,8 +106,8 @@ export function parseInlineMarkdownRuns(input: string): InlineRun[] {
         }
       }
       if (text.startsWith('**', idx)) {
-        const close = text.indexOf('**', idx + 2);
-        if (close > idx + 2 && !text.slice(idx + 2, close).includes('\n')) {
+        const close = findClosingAsterisks(idx + 2, 2);
+        if (close > idx + 2) {
           const inner = parseRec(text.slice(idx + 2, close), { ...style, bold: true });
           inner.forEach((r) => pushRun(r.text, r));
           idx = close + 2;
@@ -88,8 +115,8 @@ export function parseInlineMarkdownRuns(input: string): InlineRun[] {
         }
       }
       if (text[idx] === '*') {
-        const close = text.indexOf('*', idx + 1);
-        if (close > idx + 1 && !text.slice(idx + 1, close).includes('\n')) {
+        const close = findClosingAsterisks(idx + 1, 1);
+        if (close > idx + 1) {
           const inner = parseRec(text.slice(idx + 1, close), { ...style, italic: true });
           inner.forEach((r) => pushRun(r.text, r));
           idx = close + 1;

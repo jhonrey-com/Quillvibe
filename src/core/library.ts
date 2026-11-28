@@ -1,6 +1,6 @@
 import { defaultBookCover } from './cover';
 import { seedGraphFromProject } from './graph';
-import { ensureAuthorIdentity } from './identity';
+import { ensureAuthorIdentity, stripPrivateAuthorSecrets } from './identity';
 import { createPartNode, newId } from './manuscript';
 import {
   createStarterBookProject,
@@ -39,14 +39,26 @@ export function normalizeProjectDefaults(raw: BookProject): BookProject {
     customFields: Array.isArray(e.customFields) ? e.customFields : [],
   }));
 
-  for (const part of next.parts) {
-    for (const ch of part.chapters) {
-      for (const sc of ch.scenes) {
-        sc.annotations = Array.isArray(sc.annotations) ? sc.annotations : [];
-        sc.proofreadMarks = Array.isArray(sc.proofreadMarks) ? sc.proofreadMarks : [];
-      }
-    }
-  }
+  const rawParts = Array.isArray(next.parts) ? next.parts : [];
+  next.parts =
+    rawParts.length > 0
+      ? rawParts.map((part) => {
+          const safePart = part && typeof part === 'object' ? part : createPartNode('Part I');
+          const rawChaps = Array.isArray(safePart.chapters) ? safePart.chapters : [];
+          safePart.chapters = rawChaps.map((ch) => {
+            const safeChap = ch && typeof ch === 'object' ? ch : { id: newId('chap'), title: 'Chapter I', subtitle: '', collapsed: false, scenes: [] };
+            const rawScenes = Array.isArray(safeChap.scenes) ? safeChap.scenes : [];
+            safeChap.scenes = rawScenes.map((sc) => ({
+              ...sc,
+              annotations: Array.isArray(sc.annotations) ? sc.annotations : [],
+              proofreadMarks: Array.isArray(sc.proofreadMarks) ? sc.proofreadMarks : [],
+              snapshots: Array.isArray(sc.snapshots) ? sc.snapshots : [],
+            }));
+            return safeChap;
+          });
+          return safePart;
+        })
+      : [createPartNode('Part I')];
 
   if (!next.storyGraph) {
     next.storyGraph = seedGraphFromProject(next);
@@ -62,10 +74,21 @@ export function normalizeProjectDefaults(raw: BookProject): BookProject {
       editorialStage: 'developmental',
     };
   }
+  const typo = next.typography ?? ({} as BookProject['typography']);
   next.typography = {
-    ...next.typography,
-    includeTableOfContents: next.typography.includeTableOfContents ?? true,
-    includePageNumbers: next.typography.includePageNumbers ?? true,
+    trimSize: typo.trimSize || '6x9',
+    fontFamily: typo.fontFamily || 'garamond',
+    ...(typo.customFontFamily ? { customFontFamily: typo.customFontFamily } : {}),
+    fontSizePt: Number.isFinite(typo.fontSizePt) ? typo.fontSizePt : 11,
+    lineHeight: Number.isFinite(typo.lineHeight) ? typo.lineHeight : 1.55,
+    marginInches: Number.isFinite(typo.marginInches) ? typo.marginInches : 0.85,
+    dropCaps: typo.dropCaps ?? true,
+    smartTypography: typo.smartTypography ?? true,
+    runningHeader: typo.runningHeader ?? true,
+    chapterNumeralStyle: typo.chapterNumeralStyle || 'roman',
+    includeFrontMatter: typo.includeFrontMatter ?? true,
+    includeTableOfContents: typo.includeTableOfContents ?? true,
+    includePageNumbers: typo.includePageNumbers ?? true,
   };
   return next;
 }
@@ -188,13 +211,16 @@ export function duplicateBookInLibrary(
 ): { library: BookLibraryState; duplicated?: BookProject } {
   const source = library.books.find((b) => b.id === bookId);
   if (!source) return { library };
-  const copy = structuredClone(source);
+  const copy = stripPrivateAuthorSecrets(structuredClone(source));
   copy.id = newId('book');
   copy.title = `${source.title} (Copy)`;
   copy.updatedAt = new Date().toISOString();
+  copy.copyrightOwnership = undefined;
   if (copy.authorIdentity) {
     copy.authorIdentity.lastSignedAt = '';
     copy.authorIdentity.manuscriptDigest = '';
+    copy.authorIdentity.originDeviceId = '';
+    copy.authorIdentity.originVerifiedAt = '';
   }
   return {
     library: {

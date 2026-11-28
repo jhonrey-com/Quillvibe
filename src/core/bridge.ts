@@ -107,6 +107,59 @@ export async function getStartupOpenedFile(): Promise<OpenedFileResult | null> {
   }
 }
 
+const IDB_NAME = 'quillvibe.storage.v1';
+const IDB_STORE = 'kv';
+
+function openStorageDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGet(key: string): Promise<string | null> {
+  const db = await openStorageDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet(key: string, value: string): Promise<boolean> {
+  const db = await openStorageDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+      tx.objectStore(IDB_STORE).put(value, key);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export async function loadPersistedProject(): Promise<string | null> {
   if (isTauriRuntime()) {
     try {
@@ -116,6 +169,8 @@ export async function loadPersistedProject(): Promise<string | null> {
       // Fallback safely to local storage
     }
   }
+  const idbVal = await idbGet(LOCAL_STORAGE_KEY);
+  if (idbVal) return idbVal;
   try {
     return (
       window.localStorage.getItem(LOCAL_STORAGE_KEY) ??
@@ -126,19 +181,32 @@ export async function loadPersistedProject(): Promise<string | null> {
   }
 }
 
-export async function persistProject(serializedJson: string): Promise<void> {
+export async function persistProject(serializedJson: string): Promise<boolean> {
+  let saved = false;
   if (isTauriRuntime()) {
     try {
       await tauriInvoke('save_default_project', { payload: serializedJson });
+      saved = true;
     } catch {
       // Keep local backup below
     }
   }
+  const idbSaved = await idbSet(LOCAL_STORAGE_KEY, serializedJson);
+  if (idbSaved) saved = true;
   try {
     window.localStorage.setItem(LOCAL_STORAGE_KEY, serializedJson);
+    saved = true;
   } catch {
-    // Storage quota exceeded or unavailable
+    // Storage quota exceeded or unavailable; clear stale localStorage shadow if IDB succeeded
+    if (idbSaved) {
+      try {
+        window.localStorage.removeItem(LOCAL_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
   }
+  return saved;
 }
 
 export async function loadPersistedLibrary(): Promise<string | null> {
@@ -150,6 +218,8 @@ export async function loadPersistedLibrary(): Promise<string | null> {
       // Fallback safely
     }
   }
+  const idbVal = await idbGet(LIBRARY_STORAGE_KEY);
+  if (idbVal) return idbVal;
   try {
     return (
       window.localStorage.getItem(LIBRARY_STORAGE_KEY) ??
@@ -160,19 +230,32 @@ export async function loadPersistedLibrary(): Promise<string | null> {
   }
 }
 
-export async function persistLibrary(serializedLibraryJson: string): Promise<void> {
+export async function persistLibrary(serializedLibraryJson: string): Promise<boolean> {
+  let saved = false;
   if (isTauriRuntime()) {
     try {
       await tauriInvoke('save_book_library', { payload: serializedLibraryJson });
+      saved = true;
     } catch {
       // Keep local storage mirror
     }
   }
+  const idbSaved = await idbSet(LIBRARY_STORAGE_KEY, serializedLibraryJson);
+  if (idbSaved) saved = true;
   try {
     window.localStorage.setItem(LIBRARY_STORAGE_KEY, serializedLibraryJson);
+    saved = true;
   } catch {
-    // Storage quota exceeded or unavailable
+    // Storage quota exceeded or unavailable; clear stale localStorage shadow if IDB succeeded
+    if (idbSaved) {
+      try {
+        window.localStorage.removeItem(LIBRARY_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
   }
+  return saved;
 }
 
 export async function readPickedBrowserFile(file: File): Promise<OpenedFileResult> {

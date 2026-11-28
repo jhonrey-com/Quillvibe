@@ -192,6 +192,19 @@ export async function installFontPackFromExtension(
       addedAt: new Date().toISOString(),
     };
     if (entry.dataUrl) {
+      const b64Idx = entry.dataUrl.indexOf(';base64,');
+      if (b64Idx >= 0 && typeof atob === 'function') {
+        try {
+          const headBin = atob(entry.dataUrl.slice(b64Idx + 8, b64Idx + 72));
+          const headBytes = new Uint8Array(headBin.length);
+          for (let i = 0; i < headBin.length; i++) headBytes[i] = headBin.charCodeAt(i);
+          if (!validateFontBytes(headBytes, family)) {
+            throw new Error(`Invalid binary header inside extension font "${family}".`);
+          }
+        } catch (err) {
+          throw err instanceof Error ? err : new Error(`Corrupted font binary in extension "${family}".`);
+        }
+      }
       await registerFontFaceIfSupported(entry);
     }
     const idx = nextList.findIndex((f) => f.family.toLowerCase() === family.toLowerCase());

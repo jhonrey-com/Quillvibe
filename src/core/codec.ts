@@ -30,6 +30,7 @@ const PBKDF2_ITERATIONS = 150_000;
 const FLAG_PASSWORD_PROTECTED = 0x01;
 const FLAG_AUTHOR_KEY_BOUND = 0x02;
 const FLAG_RESTRICTED_COLLAB = 0x04;
+const FLAG_KEYED_SEAL = 0x08;
 
 const EXT_TO_CODE: Partial<Record<AnyQuillvibeOrLegacyExtension, number>> = {
   '.qv': 7,
@@ -107,6 +108,7 @@ async function deriveKeyMaterial(
   salt: Uint8Array,
   extCode: number,
   password?: string,
+  extractable = false,
 ): Promise<CryptoKey> {
   const subtle = getSubtle();
   if (password && password.length > 0) {
@@ -127,7 +129,7 @@ async function deriveKeyMaterial(
       },
       baseKey,
       { name: 'AES-GCM', length: 256 },
-      false,
+      extractable,
       ['encrypt', 'decrypt'],
     );
   }
@@ -139,7 +141,7 @@ async function deriveKeyMaterial(
     'raw',
     toArrayBuffer(rawMat),
     { name: 'AES-GCM', length: 256 },
-    false,
+    extractable,
     ['encrypt', 'decrypt'],
   );
 }
@@ -266,15 +268,16 @@ export function scanPayloadForThreats(value: unknown, depth = 0, parentKey = '')
   if (value === null || value === undefined) return;
 
   if (typeof value === 'string') {
+    const trimmed = value.trim();
     const isMediaField =
       parentKey === 'dataUrl' ||
       parentKey === 'backgroundImageDataUrl' ||
       parentKey === 'imageDataUrl' ||
       parentKey === 'signatureSvgDataUrl';
 
-    const isSvgDataUri = value.slice(0, 24).toLowerCase().startsWith('data:image/svg+xml');
-    if (isMediaField && value.startsWith('data:')) {
-      const lowerPrefix = value.slice(0, 64).toLowerCase();
+    const isSvgDataUri = trimmed.slice(0, 24).toLowerCase().startsWith('data:image/svg+xml');
+    if (isMediaField && trimmed.startsWith('data:')) {
+      const lowerPrefix = trimmed.slice(0, 64).toLowerCase();
       const safeMedia =
         lowerPrefix.startsWith('data:image/png;') ||
         lowerPrefix.startsWith('data:image/jpeg;') ||
@@ -287,7 +290,7 @@ export function scanPayloadForThreats(value: unknown, depth = 0, parentKey = '')
           `Blocked suspicious embedded media URI in "${parentKey}".`,
         );
       }
-      const head = decodeDataUrlHeaderBytes(value);
+      const head = decodeDataUrlHeaderBytes(trimmed);
       if (head && hasExecutableSignature(head)) {
         throw new QuillvibeCodecError(
           'MALWARE_DETECTED',
@@ -296,11 +299,11 @@ export function scanPayloadForThreats(value: unknown, depth = 0, parentKey = '')
       }
     }
     if (isSvgDataUri) {
-      const lowerPrefix = value.slice(0, 64).toLowerCase();
-      let svgInspect = value;
-      const commaIdx = value.indexOf(',');
+      const lowerPrefix = trimmed.slice(0, 64).toLowerCase();
+      let svgInspect = trimmed;
+      const commaIdx = trimmed.indexOf(',');
       if (commaIdx >= 0) {
-        const rawBody = value.slice(commaIdx + 1);
+        const rawBody = trimmed.slice(commaIdx + 1);
         if (lowerPrefix.includes(';base64')) {
           try {
             const cleanB64 = rawBody.replace(/\s+/g, '');
@@ -330,7 +333,7 @@ export function scanPayloadForThreats(value: unknown, depth = 0, parentKey = '')
         );
       }
     } else if (parentKey !== 'content' && parentKey !== 'notes' && parentKey !== 'synopsis') {
-      if (SCRIPT_THREAT_RE.test(value) || INLINE_HANDLER_RE.test(value)) {
+      if (SCRIPT_THREAT_RE.test(trimmed) || INLINE_HANDLER_RE.test(trimmed)) {
         throw new QuillvibeCodecError(
           'MALWARE_DETECTED',
           `Blocked suspicious script content detected in field "${parentKey || 'root'}".`,
@@ -400,7 +403,7 @@ export async function encodeQuillvibeBinary(
   const authorKeyId = (options?.sealAuthorKeyId ?? extractAuthorKeyIdFromEnvelope(envelope)).slice(0, 16);
 
   let flags = 0;
-  if (password.length > 0) flags |= FLAG_PASSWORD_PROTECTED;
+  if (password.length > 0) flags |= FLAG_PASSWORD_PROTECTED | FLAG_KEYED_SEAL;
   if (authorKeyId.length > 0) flags |= FLAG_AUTHOR_KEY_BOUND;
   if (options?.enforceRestrictions) flags |= FLAG_RESTRICTED_COLLAB;
 
@@ -412,10 +415,19 @@ export async function encodeQuillvibeBinary(
   const keyIdBytes = new Uint8Array(16);
   keyIdBytes.set(new TextEncoder().encode(authorKeyId).slice(0, 16));
 
-  // Seal covers extension code + author key ID + plaintext JSON bytes
-  const seal = await sha256(
-    concatBytes(new Uint8Array([extCode]), keyIdBytes, plainBytes),
-  );
+  const key = await deriveKeyMaterial(salt, extCode, password || undefined, password.length > 0);
+  // Password-locked containers use a keyed seal so unencrypted headers cannot confirm known plaintext
+  let seal: Uint8Array;
+  if (password.length > 0) {
+    const rawKey = new Uint8Array(await getSubtle().exportKey('raw', key));
+    seal = await sha256(
+      concatBytes(new Uint8Array([0x53]), rawKey, new Uint8Array([extCode]), keyIdBytes, plainBytes),
+    );
+  } else {
+    seal = await sha256(
+      concatBytes(new Uint8Array([extCode]), keyIdBytes, plainBytes),
+    );
+  }
 
   const header = new Uint8Array(QVBX_HEADER_SIZE);
   header.set(QVBX_MAGIC, 0);
@@ -428,7 +440,6 @@ export async function encodeQuillvibeBinary(
   header.set(seal, 36);
   header.set(keyIdBytes, 68);
 
-  const key = await deriveKeyMaterial(salt, extCode, password || undefined);
   const cipherBuf = await getSubtle().encrypt(
     {
       name: 'AES-GCM',
@@ -485,8 +496,14 @@ export async function decodeQuillvibeBinary(
     );
   }
 
+  const isKeyedSeal = (bytes[5] & FLAG_KEYED_SEAL) !== 0;
   const encrypted = diffuseCipherBytes(body, header, false);
-  const key = await deriveKeyMaterial(salt, extCode, info.passwordProtected ? cleanPass : undefined);
+  const key = await deriveKeyMaterial(
+    salt,
+    extCode,
+    info.passwordProtected ? cleanPass : undefined,
+    isKeyedSeal,
+  );
 
   let plainBuf: ArrayBuffer;
   try {
@@ -513,9 +530,17 @@ export async function decodeQuillvibeBinary(
   }
 
   const plainBytes = new Uint8Array(plainBuf);
-  const computedSeal = await sha256(
-    concatBytes(new Uint8Array([extCode]), keyIdBytes, plainBytes),
-  );
+  let computedSeal: Uint8Array;
+  if (isKeyedSeal) {
+    const rawKey = new Uint8Array(await getSubtle().exportKey('raw', key));
+    computedSeal = await sha256(
+      concatBytes(new Uint8Array([0x53]), rawKey, new Uint8Array([extCode]), keyIdBytes, plainBytes),
+    );
+  } else {
+    computedSeal = await sha256(
+      concatBytes(new Uint8Array([extCode]), keyIdBytes, plainBytes),
+    );
+  }
   if (!equalBytes(expectedSeal, computedSeal)) {
     throw new QuillvibeCodecError(
       'DAMAGED_OR_TAMPERED',

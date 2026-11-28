@@ -423,7 +423,17 @@ async function mountExtensionsWorkspace(
               ),
               el(
                 'label',
-                { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' } },
+                {
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    flexShrink: '0',
+                    whiteSpace: 'nowrap',
+                  },
+                },
                 enableChk,
                 ext.enabled ? 'Enabled' : 'Disabled',
               ),
@@ -537,7 +547,7 @@ async function mountExtensionsWorkspace(
         ),
         el('div', {
           className: 'bv-label',
-          text: SANDBOX_BLOCKED_CAPABILITIES.join(', '),
+          text: SANDBOX_BLOCKED_CAPABILITIES.join(' '),
         }),
       );
       contentArea.appendChild(sandboxBox);
@@ -588,7 +598,17 @@ async function mountExtensionsWorkspace(
                   { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
                   el(
                     'label',
-                    { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', fontSize: '12px' } },
+                    {
+                      style: {
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        flexShrink: '0',
+                        whiteSpace: 'nowrap',
+                      },
+                    },
                     enableChk,
                     ext.enabled ? 'Enabled' : 'Paused',
                   ),

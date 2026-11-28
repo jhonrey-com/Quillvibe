@@ -121,13 +121,17 @@ pub fn generate_freedesktop_mime_xml() -> String {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn generate_linux_desktop_entry(exe_path: &str) -> String {
+    let clean_exe: String = exe_path
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('"', "\\\"");
     let mime_list: Vec<&str> = QUILLVIBE_EXTENSION_SPECS
         .iter()
         .map(|s| s.mime_type)
         .collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName=Quillvibe\nComment=Book writing, worldbuilding, cover studio, and typesetting app\nExec=\"{}\" %u\nTerminal=false\nCategories=Office;Publishing;TextEditor;\nMimeType={};\n",
-        exe_path.replace('"', "\\\""),
+        "[Desktop Entry]\nType=Application\nName=Quillvibe\nComment=Book writing, worldbuilding, cover studio, and typesetting app\nExec=\"{clean_exe}\" %f\nTerminal=false\nCategories=Office;Publishing;TextEditor;\nMimeType={};\n",
         mime_list.join(";")
     )
 }
@@ -153,6 +157,9 @@ mod platform {
     }
 
     pub fn register(exe_path: &str) -> Result<AssociationReport, String> {
+        if exe_path.chars().any(|c| c.is_control() || c == '"') {
+            return Err(String::from("Executable path contains invalid characters."));
+        }
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let classes = hkcu
             .create_subkey("Software\\Classes")
@@ -431,7 +438,7 @@ mod tests {
 
         let desktop = generate_linux_desktop_entry("/opt/quillvibe/quillvibe");
         assert!(desktop.contains("Name=Quillvibe"));
-        assert!(desktop.contains("Exec=\"/opt/quillvibe/quillvibe\" %u"));
+        assert!(desktop.contains("Exec=\"/opt/quillvibe/quillvibe\" %f"));
         assert!(desktop.contains("application/vnd.quillvibe.scene"));
     }
 }

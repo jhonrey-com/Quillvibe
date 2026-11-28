@@ -1,3 +1,4 @@
+import { clearStaleManuscriptSeal } from './identity';
 import type { BookProject, ChapterNode, PartNode, SceneNode, SceneStatus } from './types';
 
 export function newId(prefix: string): string {
@@ -138,6 +139,7 @@ export function addPartToProject(project: BookProject, title?: string): { projec
   const next = structuredClone(project);
   const part = createPartNode(title ?? `Part ${next.parts.length + 1}`);
   next.parts.push(part);
+  clearStaleManuscriptSeal(next);
   return { project: next, sceneId: part.chapters[0].scenes[0].id };
 }
 
@@ -152,6 +154,7 @@ export function addChapterToPart(
   part.collapsed = false;
   const chap = createChapterNode(title ?? `Chapter ${part.chapters.length + 1}`);
   part.chapters.push(chap);
+  clearStaleManuscriptSeal(next);
   return { project: next, sceneId: chap.scenes[0].id };
 }
 
@@ -168,6 +171,7 @@ export function addSceneToChapter(
       chap.collapsed = false;
       const scene = createSceneNode(title ?? `Scene ${chap.scenes.length + 1}`);
       chap.scenes.push(scene);
+      clearStaleManuscriptSeal(next);
       return { project: next, sceneId: scene.id };
     }
   }
@@ -200,6 +204,9 @@ export function updateSceneInProject(
   if (!ctx) return next;
   const target = next.parts[ctx.partIndex].chapters[ctx.chapterIndex].scenes[ctx.sceneIndex];
   Object.assign(target, patch, { updatedAt: new Date().toISOString() });
+  if (patch.title !== undefined || patch.content !== undefined) {
+    clearStaleManuscriptSeal(next);
+  }
   return next;
 }
 
@@ -213,7 +220,10 @@ export function renamePartInProject(project: BookProject, partId: string, title:
   if (!existing || existing.locked) return project;
   const next = structuredClone(project);
   const target = next.parts.find((p) => p.id === partId);
-  if (target) target.title = cleaned;
+  if (target) {
+    target.title = cleaned;
+    clearStaleManuscriptSeal(next);
+  }
   return next;
 }
 
@@ -239,6 +249,7 @@ export function renameChapterInProject(project: BookProject, chapterId: string, 
     const target = part.chapters.find((c) => c.id === chapterId);
     if (target) {
       target.title = cleaned;
+      clearStaleManuscriptSeal(next);
       break;
     }
   }
@@ -258,6 +269,7 @@ export function deleteSceneFromProject(
       const idx = chap.scenes.findIndex((s) => s.id === sceneId);
       if (idx >= 0) {
         chap.scenes.splice(idx, 1);
+        clearStaleManuscriptSeal(next);
         const remaining = getAllScenes(next);
         return { project: next, fallbackSceneId: remaining[0]?.scene.id };
       }
@@ -278,6 +290,7 @@ export function deleteChapterFromProject(
         return { project, fallbackSceneId: getAllScenes(project)[0]?.scene.id };
       }
       part.chapters.splice(idx, 1);
+      clearStaleManuscriptSeal(next);
       break;
     }
   }
@@ -314,6 +327,7 @@ export function moveScene(
       targetChap.scenes.splice(boundedIdx, 0, removed);
       targetChap.collapsed = false;
       part.collapsed = false;
+      clearStaleManuscriptSeal(next);
       return next;
     }
   }

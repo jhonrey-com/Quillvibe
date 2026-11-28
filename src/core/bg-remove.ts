@@ -65,6 +65,7 @@ export async function removeImageBackgroundClient(
   const featherOuter = (tol + 24) * (tol + 24) * 3;
 
   const visited = new Uint8Array(w * h);
+  const feathered = new Uint8Array(w * h);
   const queue = new Int32Array(w * h);
   let head = 0;
   let tail = 0;
@@ -117,8 +118,9 @@ export async function removeImageBackgroundClient(
       if (dSq <= hardDistSq || data[np * 4 + 3] < 16) {
         visited[np] = 1;
         queue[tail++] = np;
-      } else if (dSq <= featherOuter) {
-        // Soft edge anti-alias feathering on boundary pixels
+      } else if (dSq <= featherOuter && !feathered[np]) {
+        // Soft edge anti-alias feathering once per boundary pixel
+        feathered[np] = 1;
         const factor = (dSq - hardDistSq) / Math.max(1, featherOuter - hardDistSq);
         data[np * 4 + 3] = Math.round(data[np * 4 + 3] * Math.max(0, Math.min(1, factor)));
       }

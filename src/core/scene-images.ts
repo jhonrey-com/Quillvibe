@@ -94,10 +94,15 @@ const ALLOWED_SCENE_IMAGE_TYPES = new Set([
   'image/gif',
 ]);
 
+export const MAX_SCENE_IMAGE_BYTES = 12 * 1024 * 1024;
+
 export async function readImageFileToSceneImage(
   file: File,
   anchorParagraph = 0,
 ): Promise<SceneImageItem> {
+  if (file.size > MAX_SCENE_IMAGE_BYTES) {
+    throw new Error('Image file exceeds the 12 MB scene image limit.');
+  }
   const mime = (file.type || '').toLowerCase();
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   const hasAllowedExt = ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext);

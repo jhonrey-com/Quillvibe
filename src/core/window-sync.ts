@@ -2,7 +2,8 @@ import { safeJsonParse } from './extensions';
 import type { BookProject } from './types';
 
 const CHANNEL_NAME = 'quillvibe-workspace-sync';
-const PRESENCE_KEY = 'quillvibe.windowPresence.v1';
+const PRESENCE_KEY_PREFIX = 'quillvibe.windowPresence.v2.';
+const LEGACY_PRESENCE_KEY = 'quillvibe.windowPresence.v1';
 const PRESENCE_TTL_MS = 12_000;
 
 export const EMPTY_TAB_PREFIX = '__qv_new_tab__';
@@ -52,6 +53,11 @@ export type SyncMessage =
       bookId: string;
       rev: number;
       project: BookProject;
+    }
+  | {
+      type: 'book-deleted';
+      sourceWindowId: string;
+      bookId: string;
     }
   | {
       type: 'tab-transferred';
@@ -104,6 +110,7 @@ export interface WindowSyncCallbacks {
     stripLeftOffsetPx: number;
   };
   onRemoteBookUpdated(bookId: string, project: BookProject, rev: number): void;
+  onRemoteBookDeleted?: (bookId: string) => void;
   onTabTransferredAway(bookId: string): void;
   onTabHoverPreview?: (fromWindowId: string, insertionIndex: number, tabTitle?: string) => void;
   onTabHoverClear?: (fromWindowId: string) => void;
@@ -163,15 +170,20 @@ export class WorkspaceWindowSync {
   private readPresenceMap(): Record<string, WindowPresenceRecord> {
     if (typeof window === 'undefined' || !window.localStorage) return {};
     try {
-      const raw = window.localStorage.getItem(PRESENCE_KEY);
-      if (!raw) return {};
-      const parsed = safeJsonParse<Record<string, WindowPresenceRecord>>(raw);
       const now = Date.now();
       const fresh: Record<string, WindowPresenceRecord> = {};
-      for (const [k, rec] of Object.entries(parsed)) {
-        if (rec && typeof rec.updatedAt === 'number' && now - rec.updatedAt < PRESENCE_TTL_MS) {
-          fresh[k] = rec;
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (!key || !key.startsWith(PRESENCE_KEY_PREFIX)) continue;
+        const raw = window.localStorage.getItem(key);
+        if (!raw) continue;
+        const rec = safeJsonParse<WindowPresenceRecord>(raw);
+        if (rec && rec.windowId && typeof rec.updatedAt === 'number' && now - rec.updatedAt < PRESENCE_TTL_MS) {
+          fresh[rec.windowId] = rec;
         }
+      }
+      if (window.localStorage.getItem(LEGACY_PRESENCE_KEY)) {
+        window.localStorage.removeItem(LEGACY_PRESENCE_KEY);
       }
       return fresh;
     } catch {
@@ -182,9 +194,8 @@ export class WorkspaceWindowSync {
   publishPresence(): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
-      const map = this.readPresenceMap();
       const metrics = this.callbacks.getTabStripMetrics?.();
-      map[this.windowId] = {
+      const rec: WindowPresenceRecord = {
         windowId: this.windowId,
         windowLabel: this.callbacks.getWindowLabel(),
         openBookIds: this.callbacks.getOpenBookIds().filter((id) => !isNonBookTabId(id)),
@@ -198,7 +209,7 @@ export class WorkspaceWindowSync {
           : {}),
         updatedAt: Date.now(),
       };
-      window.localStorage.setItem(PRESENCE_KEY, JSON.stringify(map));
+      window.localStorage.setItem(`${PRESENCE_KEY_PREFIX}${this.windowId}`, JSON.stringify(rec));
     } catch {
       // Ignore storage quota errors
     }
@@ -207,9 +218,7 @@ export class WorkspaceWindowSync {
   private removePresence(): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
-      const map = this.readPresenceMap();
-      delete map[this.windowId];
-      window.localStorage.setItem(PRESENCE_KEY, JSON.stringify(map));
+      window.localStorage.removeItem(`${PRESENCE_KEY_PREFIX}${this.windowId}`);
     } catch {
       // Ignore storage errors
     }
@@ -263,6 +272,14 @@ export class WorkspaceWindowSync {
       project,
     });
     return rev;
+  }
+
+  broadcastBookDeleted(bookId: string): void {
+    this.post({
+      type: 'book-deleted',
+      sourceWindowId: this.windowId,
+      bookId,
+    });
   }
 
   notifyTabTransferred(fromWindowId: string, bookId: string): void {
@@ -341,6 +358,9 @@ export class WorkspaceWindowSync {
       if (!this.isRevisionNewer(msg.bookId, msg.rev)) return;
       this.markRevision(msg.bookId, msg.rev);
       this.callbacks.onRemoteBookUpdated(msg.bookId, msg.project, msg.rev);
+    } else if (msg.type === 'book-deleted') {
+      if (msg.sourceWindowId === this.windowId) return;
+      this.callbacks.onRemoteBookDeleted?.(msg.bookId);
     } else if (msg.type === 'tab-transferred') {
       if (msg.fromWindowId === this.windowId && msg.toWindowId !== this.windowId) {
         this.callbacks.onTabTransferredAway(msg.bookId);

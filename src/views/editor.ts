@@ -84,7 +84,7 @@ function wrapSelection(
   textarea.value = nextValue;
   textarea.focus();
   textarea.setSelectionRange(start + before.length, start + before.length + selected.length);
-  actions.updateActiveSceneTextQuietly('content', nextValue);
+  actions.updateActiveSceneTextQuietly('content', nextValue, 0);
 }
 
 function insertAtLineStart(textarea: HTMLTextAreaElement, prefix: string, actions: AppActions): void {
@@ -95,7 +95,7 @@ function insertAtLineStart(textarea: HTMLTextAreaElement, prefix: string, action
   textarea.value = nextValue;
   textarea.focus();
   textarea.setSelectionRange(start + prefix.length, start + prefix.length);
-  actions.updateActiveSceneTextQuietly('content', nextValue);
+  actions.updateActiveSceneTextQuietly('content', nextValue, 0);
 }
 
 function getSelectionRangeInRich(richEl: HTMLElement): Range | null {
@@ -568,11 +568,13 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
     renderMarkdownToRichElement(proseRich, scene.content);
   }
 
-  const syncRichToState = () => {
+  const syncRichToState = (coalesceMs = 900) => {
     if (!canEditThisScene) return;
     const nextMd = serializeRichElementToMarkdown(proseRich);
-    actions.updateActiveSceneTextQuietly('content', nextMd);
+    actions.updateActiveSceneTextQuietly('content', nextMd, coalesceMs);
   };
+
+  const syncRichImmediate = () => syncRichToState(0);
 
   const focusProseSurface = () => {
     if (useRichFormatting) {
@@ -585,7 +587,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
   const applyBoldFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      applyRichInlineCommand(proseRich, 'bold', 'strong', syncRichToState);
+      applyRichInlineCommand(proseRich, 'bold', 'strong', syncRichImmediate);
     } else {
       wrapSelection(proseTextarea, '**', '**', actions);
       syncTextareaHeight();
@@ -595,7 +597,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
   const applyItalicFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      applyRichInlineCommand(proseRich, 'italic', 'em', syncRichToState);
+      applyRichInlineCommand(proseRich, 'italic', 'em', syncRichImmediate);
     } else {
       wrapSelection(proseTextarea, '*', '*', actions);
       syncTextareaHeight();
@@ -605,7 +607,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
   const applyUnderlineFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      applyRichInlineCommand(proseRich, 'underline', 'u', syncRichToState);
+      applyRichInlineCommand(proseRich, 'underline', 'u', syncRichImmediate);
     } else {
       wrapSelection(proseTextarea, '<u>', '</u>', actions);
       syncTextareaHeight();
@@ -615,7 +617,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
   const applyStrikeFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      applyRichInlineCommand(proseRich, 'strikeThrough', 's', syncRichToState);
+      applyRichInlineCommand(proseRich, 'strikeThrough', 's', syncRichImmediate);
     } else {
       wrapSelection(proseTextarea, '~~', '~~', actions);
       syncTextareaHeight();
@@ -625,7 +627,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
   const applyClearFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      applyRichInlineCommand(proseRich, 'removeFormat', 'span', syncRichToState);
+      applyRichInlineCommand(proseRich, 'removeFormat', 'span', syncRichImmediate);
     } else {
       const s = proseTextarea.selectionStart;
       const e = proseTextarea.selectionEnd;
@@ -637,7 +639,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
       proseTextarea.value = next;
       proseTextarea.setSelectionRange(s, s + cleaned.length);
       syncTextareaHeight();
-      actions.updateActiveSceneTextQuietly('content', next);
+      actions.updateActiveSceneTextQuietly('content', next, 0);
     }
   };
 
@@ -651,7 +653,7 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
         h3: 'H3',
         blockquote: 'BLOCKQUOTE',
       };
-      setRichBlockElement(proseRich, map[styleId], false, syncRichToState);
+      setRichBlockElement(proseRich, map[styleId], false, syncRichImmediate);
     } else {
       const start = proseTextarea.selectionStart;
       const current = proseTextarea.value;
@@ -676,14 +678,14 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
       const caret = lineStart + prefix.length + stripped.length;
       proseTextarea.setSelectionRange(caret, caret);
       syncTextareaHeight();
-      actions.updateActiveSceneTextQuietly('content', nextValue);
+      actions.updateActiveSceneTextQuietly('content', nextValue, 0);
     }
   };
 
   const applyHeadingFormat = () => {
     if (!ensureDraftEditable()) return;
     if (useRichFormatting) {
-      setRichBlockElement(proseRich, 'H2', true, syncRichToState);
+      setRichBlockElement(proseRich, 'H2', true, syncRichImmediate);
     } else {
       insertAtLineStart(proseTextarea, '## ', actions);
       syncTextareaHeight();
@@ -797,10 +799,21 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
 
   proseRich.addEventListener('paste', (e) => {
     if (!canEditThisScene) return;
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      const imgFiles = Array.from(files).filter(
+        (f) => f.type.startsWith('image/') || (!f.type && /\.(png|jpe?g|webp|gif)$/i.test(f.name)),
+      );
+      if (imgFiles.length > 0) {
+        e.preventDefault();
+        void addImageFilesToScene(imgFiles, scene.id, actions, 0);
+        return;
+      }
+    }
     const plain = e.clipboardData?.getData('text/plain');
     if (typeof plain !== 'string') return;
     e.preventDefault();
-    insertPlainTextAtRichCaret(proseRich, plain, syncRichToState);
+    insertPlainTextAtRichCaret(proseRich, plain, syncRichImmediate);
   });
 
   proseRich.addEventListener('keydown', (e) => {
@@ -1624,7 +1637,8 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
       on: {
         dragover: (e) => {
           if (e.dataTransfer?.types.includes('Files')) {
-            const hasImg = Array.from(e.dataTransfer.items ?? []).some((it) => it.type.startsWith('image/'));
+            const hasImg = Array.from(e.dataTransfer.items ?? []).some((it) => it.type.startsWith('image/')) ||
+              Array.from(e.dataTransfer.files ?? []).some((f) => /\.(png|jpe?g|webp|gif)$/i.test(f.name));
             if (hasImg) {
               e.preventDefault();
               paperSheet.classList.add('is-img-drop-target');
@@ -1636,10 +1650,13 @@ export function renderEditorView(container: HTMLElement, actions: AppActions): v
           paperSheet.classList.remove('is-img-drop-target');
           const files = e.dataTransfer?.files;
           if (!files || files.length === 0) return;
-          const imgFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+          const imgFiles = Array.from(files).filter(
+            (f) => f.type.startsWith('image/') || (!f.type && /\.(png|jpe?g|webp|gif)$/i.test(f.name)),
+          );
           if (imgFiles.length === 0) return;
           e.preventDefault();
           e.stopPropagation();
+          if (!ensureDraftEditable()) return;
           void addImageFilesToScene(imgFiles, scene.id, actions, 0);
         },
       },

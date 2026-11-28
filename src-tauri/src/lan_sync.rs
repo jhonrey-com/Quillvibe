@@ -1,17 +1,20 @@
 use serde::Serialize;
 use std::collections::hash_map::RandomState;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
-const MAX_LAN_BODY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_LAN_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_INCOMING_QUEUE_ITEMS: usize = 8;
+const MAX_INCOMING_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ACTIVE_WORKERS: usize = 8;
 const MAX_FAILED_PIN_ATTEMPTS: u32 = 5;
 const PIN_LOCKOUT_DURATION: Duration = Duration::from_secs(15);
 
@@ -297,7 +300,7 @@ pub fn start_lan_sync_host(
     }
     let active = Arc::new(AtomicBool::new(true));
     let shared_book = Arc::new(Mutex::new(book_json));
-    let incoming_queue = Arc::new(Mutex::new(VecDeque::new()));
+    let incoming_queue = Arc::new(Mutex::new(VecDeque::<String>::new()));
 
     let active_clone = Arc::clone(&active);
     let book_clone = Arc::clone(&shared_book);
@@ -305,66 +308,130 @@ pub fn start_lan_sync_host(
     let pin_clone = pin.clone();
 
     let handle = thread::spawn(move || {
-        let mut failed_attempts: u32 = 0;
-        let mut locked_until: Option<Instant> = None;
+        let active_workers = Arc::new(AtomicUsize::new(0));
+        let pin_failures: Arc<Mutex<HashMap<IpAddr, (u32, Option<Instant>)>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
         while active_clone.load(Ordering::Relaxed) {
             match listener.accept() {
-                Ok((mut stream, _addr)) => {
+                Ok((mut stream, addr)) => {
                     // BSD/macOS inherits O_NONBLOCK from listener onto accepted TcpStream.
                     let _ = stream.set_nonblocking(false);
-                    if let Some(until) = locked_until {
-                        if Instant::now() < until {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
+
+                    if active_workers.load(Ordering::Acquire) >= MAX_ACTIVE_WORKERS {
+                        write_http_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            r#"{"error":"LAN sync server busy. Retry shortly."}"#,
+                        );
+                        continue;
+                    }
+
+                    let workers_ref = Arc::clone(&active_workers);
+                    workers_ref.fetch_add(1, Ordering::AcqRel);
+                    let book_ref = Arc::clone(&book_clone);
+                    let queue_ref = Arc::clone(&queue_clone);
+                    let pin_ref = pin_clone.clone();
+                    let failures_ref = Arc::clone(&pin_failures);
+                    let peer_ip = addr.ip();
+
+                    thread::spawn(move || {
+                        struct WorkerGuard(Arc<AtomicUsize>);
+                        impl Drop for WorkerGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        let _guard = WorkerGuard(workers_ref);
+
+                        let is_locked = failures_ref
+                            .lock()
+                            .ok()
+                            .and_then(|mut map| {
+                                if let Some((count, Some(until))) = map.get(&peer_ip).copied() {
+                                    if Instant::now() < until {
+                                        return Some(true);
+                                    }
+                                    let _ = count;
+                                    map.remove(&peer_ip);
+                                }
+                                None
+                            })
+                            .unwrap_or(false);
+
+                        if is_locked {
                             write_http_response(
                                 &mut stream,
                                 "429 Too Many Requests",
                                 r#"{"error":"Too many invalid PIN attempts. Try again shortly."}"#,
                             );
-                            continue;
+                            return;
                         }
-                        locked_until = None;
-                        failed_attempts = 0;
-                    }
-                    if let Ok(parsed) = read_http_headers(&mut stream) {
-                        let pin_ok = parsed
-                            .pin_header
-                            .as_deref()
-                            .map(|p| constant_time_eq(p, &pin_clone))
-                            .unwrap_or(false);
-                        if !pin_ok {
-                            failed_attempts = failed_attempts.saturating_add(1);
-                            if failed_attempts >= MAX_FAILED_PIN_ATTEMPTS {
-                                locked_until = Some(Instant::now() + PIN_LOCKOUT_DURATION);
-                            }
-                            write_http_response(&mut stream, "403 Forbidden", r#"{"error":"Invalid PIN"}"#);
-                            continue;
-                        }
-                        failed_attempts = 0;
-                        locked_until = None;
-                        if parsed.method == "GET" && parsed.target == "/api/book" {
-                            let snapshot = book_clone
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_else(|_| String::from("{}"));
-                            write_http_response(&mut stream, "200 OK", &snapshot);
-                        } else if parsed.method == "POST" && parsed.target == "/api/push" {
-                            let Ok(body) = read_http_body(&mut stream, &parsed) else {
-                                write_http_response(&mut stream, "400 Bad Request", r#"{"error":"Invalid request body"}"#);
-                                continue;
-                            };
-                            if let Ok(incoming_str) = String::from_utf8(body) {
-                                if let Ok(mut q) = queue_clone.lock() {
-                                    if q.len() < 16 {
-                                        q.push_back(incoming_str);
+
+                        if let Ok(parsed) = read_http_headers(&mut stream) {
+                            let pin_ok = parsed
+                                .pin_header
+                                .as_deref()
+                                .map(|p| constant_time_eq(p, &pin_ref))
+                                .unwrap_or(false);
+                            if !pin_ok {
+                                if let Ok(mut map) = failures_ref.lock() {
+                                    if map.len() > 256 {
+                                        map.retain(|_, (_, u)| u.map(|t| Instant::now() < t).unwrap_or(false));
+                                    }
+                                    let entry = map.entry(peer_ip).or_insert((0, None));
+                                    entry.0 = entry.0.saturating_add(1);
+                                    if entry.0 >= MAX_FAILED_PIN_ATTEMPTS {
+                                        entry.1 = Some(Instant::now() + PIN_LOCKOUT_DURATION);
                                     }
                                 }
-                                write_http_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-                            } else {
-                                write_http_response(&mut stream, "400 Bad Request", r#"{"error":"Invalid UTF-8"}"#);
+                                write_http_response(&mut stream, "403 Forbidden", r#"{"error":"Invalid PIN"}"#);
+                                return;
                             }
-                        } else {
-                            write_http_response(&mut stream, "404 Not Found", r#"{"error":"Not found"}"#);
+                            if let Ok(mut map) = failures_ref.lock() {
+                                map.remove(&peer_ip);
+                            }
+                            if parsed.method == "GET" && parsed.target == "/api/book" {
+                                let snapshot = book_ref
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_else(|_| String::from("{}"));
+                                write_http_response(&mut stream, "200 OK", &snapshot);
+                            } else if parsed.method == "POST" && parsed.target == "/api/push" {
+                                let Ok(body) = read_http_body(&mut stream, &parsed) else {
+                                    write_http_response(&mut stream, "400 Bad Request", r#"{"error":"Invalid request body"}"#);
+                                    return;
+                                };
+                                if let Ok(incoming_str) = String::from_utf8(body) {
+                                    let mut enqueued = false;
+                                    if let Ok(mut q) = queue_ref.lock() {
+                                        let queued_bytes: usize = q.iter().map(|s| s.len()).sum();
+                                        if q.len() < MAX_INCOMING_QUEUE_ITEMS
+                                            && queued_bytes.saturating_add(incoming_str.len()) <= MAX_INCOMING_QUEUE_BYTES
+                                        {
+                                            q.push_back(incoming_str);
+                                            enqueued = true;
+                                        }
+                                    }
+                                    if enqueued {
+                                        write_http_response(&mut stream, "200 OK", r#"{"ok":true}"#);
+                                    } else {
+                                        write_http_response(
+                                            &mut stream,
+                                            "507 Insufficient Storage",
+                                            r#"{"error":"Incoming sync queue is full. Poll or import existing syncs first."}"#,
+                                        );
+                                    }
+                                } else {
+                                    write_http_response(&mut stream, "400 Bad Request", r#"{"error":"Invalid UTF-8"}"#);
+                                }
+                            } else {
+                                write_http_response(&mut stream, "404 Not Found", r#"{"error":"Not found"}"#);
+                            }
                         }
-                    }
+                    });
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(60));
@@ -589,7 +656,7 @@ pub fn launch_os_bluetooth_share(
     {
         if !receive_mode {
             if let Some(ref p) = clean_path {
-                if std::path::Path::new(p).exists() {
+                if std::path::Path::new(p).is_file() {
                     let _ = Command::new("explorer.exe")
                         .arg(format!("/select,{p}"))
                         .spawn();
@@ -615,7 +682,7 @@ pub fn launch_os_bluetooth_share(
                     ));
                 }
                 return Ok(String::from(
-                    "Opened Windows Bluetooth File Transfer (Send files). Choose a paired device and select your saved .quillvibe file.",
+                    "Opened Windows Bluetooth File Transfer (Send files). Choose a paired device and select your saved .qv file.",
                 ));
             }
             Err(_) => {
@@ -623,7 +690,7 @@ pub fn launch_os_bluetooth_share(
                     .args(["/C", "start", "", "ms-settings:bluetooth"])
                     .spawn();
                 return Ok(String::from(
-                    "Opened Windows Bluetooth settings. Share or receive the .quillvibe file via Bluetooth or Nearby Sharing.",
+                    "Opened Windows Bluetooth settings. Share or receive the .qv file via Bluetooth or Nearby Sharing.",
                 ));
             }
         }
@@ -665,18 +732,20 @@ pub fn launch_os_bluetooth_share(
     {
         if !receive_mode {
             if let Some(ref p) = clean_path {
-                if Command::new("bluetooth-sendto").arg(p).spawn().is_ok() {
-                    return Ok(String::from("Opened Bluetooth Send dialog with your .quillvibe file."));
+                if std::path::Path::new(p).is_file() {
+                    if Command::new("bluetooth-sendto").arg(p).spawn().is_ok() {
+                        return Ok(String::from("Opened Bluetooth Send dialog with your .qv file."));
+                    }
+                    if Command::new("blueman-sendto").arg(p).spawn().is_ok() {
+                        return Ok(String::from("Opened Blueman Bluetooth Send dialog with your .qv file."));
+                    }
+                    if let Some(parent) = std::path::Path::new(p).parent() {
+                        let _ = Command::new("xdg-open").arg(parent).spawn();
+                    }
+                    return Ok(String::from(
+                        "Opened sync folder. Send the .qv file via Bluetooth or Nearby Share.",
+                    ));
                 }
-                if Command::new("blueman-sendto").arg(p).spawn().is_ok() {
-                    return Ok(String::from("Opened Blueman Bluetooth Send dialog with your .quillvibe file."));
-                }
-                if let Some(parent) = std::path::Path::new(p).parent() {
-                    let _ = Command::new("xdg-open").arg(parent).spawn();
-                }
-                return Ok(String::from(
-                    "Opened sync folder. Send the .quillvibe file via Bluetooth or Nearby Share.",
-                ));
             }
             if Command::new("bluetooth-sendto").spawn().is_ok()
                 || Command::new("blueman-sendto").spawn().is_ok()
@@ -688,7 +757,7 @@ pub fn launch_os_bluetooth_share(
             .spawn()
             .or_else(|_| Command::new("gnome-control-center").arg("bluetooth").spawn());
         return Ok(String::from(
-            "Opened Bluetooth manager. Receive the .quillvibe file, then click Pick & Merge Peer File.",
+            "Opened Bluetooth manager. Receive the .qv file, then click Pick & Merge Peer File.",
         ));
     }
 }

@@ -17,13 +17,18 @@ export interface ContextMenuGroup {
 }
 
 let activeMenuEl: HTMLDivElement | null = null;
+let previousFocusedEl: HTMLElement | null = null;
 let globalDismissBound = false;
 
-export function hideContextMenu(): void {
+export function hideContextMenu(restoreFocus = false): void {
   if (activeMenuEl) {
     activeMenuEl.remove();
     activeMenuEl = null;
   }
+  if (restoreFocus && previousFocusedEl && previousFocusedEl.isConnected) {
+    previousFocusedEl.focus({ preventScroll: true });
+  }
+  previousFocusedEl = null;
 }
 
 function bindGlobalDismiss(): void {
@@ -50,7 +55,11 @@ function bindGlobalDismiss(): void {
       );
       if (e.key === 'Escape') {
         e.preventDefault();
-        hideContextMenu();
+        hideContextMenu(true);
+        return;
+      }
+      if (e.key === 'Tab') {
+        hideContextMenu(false);
         return;
       }
       if (buttons.length === 0) return;
@@ -61,13 +70,19 @@ function bindGlobalDismiss(): void {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         buttons[(curIdx - 1 + buttons.length) % buttons.length].focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        buttons[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        buttons[buttons.length - 1].focus();
       }
     },
     true,
   );
 
-  window.addEventListener('blur', hideContextMenu);
-  window.addEventListener('resize', hideContextMenu, { passive: true });
+  window.addEventListener('blur', () => hideContextMenu());
+  window.addEventListener('resize', () => hideContextMenu(), { passive: true });
   window.addEventListener(
     'scroll',
     (e) => {
@@ -89,7 +104,9 @@ export function showContextMenu(
   groups: ContextMenuGroup[],
 ): void {
   if (typeof document === 'undefined') return;
-  hideContextMenu();
+  const callerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  hideContextMenu(false);
+  previousFocusedEl = callerFocus;
   bindGlobalDismiss();
 
   const nonEmptyGroups = groups.filter((g) => g.items.length > 0);

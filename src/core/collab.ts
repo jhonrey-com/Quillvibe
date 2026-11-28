@@ -1,4 +1,5 @@
 import {
+  clearStaleManuscriptSeal,
   computeSha256Hex,
   getLocalDeviceLabel,
   getOrCreateLocalDeviceId,
@@ -163,6 +164,8 @@ export interface VerifiedCoAuthorTokenPayload {
   coAuthorKeyId: string;
   publicKeyJwk: string;
   issuedAt: string;
+  exp?: string;
+  bookId?: string;
   signature: string;
 }
 
@@ -211,6 +214,8 @@ export async function generateLocalCoAuthorInviteToken(input: {
   penName?: string;
   role?: CollaboratorRole;
   deviceLabel?: string;
+  bookId?: string;
+  expiresInDays?: number;
 }): Promise<{
   token: string;
   coAuthorKeyId: string;
@@ -222,12 +227,16 @@ export async function generateLocalCoAuthorInviteToken(input: {
   const role: CollaboratorRole = input.role ?? 'co-author';
   const deviceId = getOrCreateLocalDeviceId();
   const deviceLabel = input.deviceLabel?.trim() || getLocalDeviceLabel();
-  const issuedAt = new Date().toISOString();
+  const issuedAtMs = Date.now();
+  const issuedAt = new Date(issuedAtMs).toISOString();
+  const ttlDays = Math.max(1, Math.min(365, input.expiresInDays ?? 30));
+  const exp = new Date(issuedAtMs + ttlDays * 86_400_000).toISOString();
+  const bookId = input.bookId?.trim() || undefined;
 
   let publicKeyJwk = '';
   let coAuthorKeyId = '';
   let signature = '';
-  const signBase = `${cleanName}|${cleanPen}|${role}|${deviceId}|${issuedAt}`;
+  const signBase = `${cleanName}|${cleanPen}|${role}|${deviceId}|${issuedAt}|${exp}|${bookId ?? ''}`;
 
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     try {
@@ -272,6 +281,8 @@ export async function generateLocalCoAuthorInviteToken(input: {
     coAuthorKeyId,
     publicKeyJwk,
     issuedAt,
+    exp,
+    ...(bookId ? { bookId } : {}),
     signature,
   };
 
@@ -285,7 +296,7 @@ export async function generateLocalCoAuthorInviteToken(input: {
 
 export async function parseAndVerifyCoAuthorToken(
   tokenRaw: string,
-  options?: { hostDeviceId?: string; requireDistinctDevice?: boolean },
+  options?: { hostDeviceId?: string; requireDistinctDevice?: boolean; bookId?: string },
 ): Promise<VerifiedCoAuthorTokenResult> {
   const clean = tokenRaw.trim();
   if (!clean.startsWith('QVCA1.')) {
@@ -309,8 +320,20 @@ export async function parseAndVerifyCoAuthorToken(
   ) {
     throw new Error('Co-author token is missing required device identity fields.');
   }
+  if (payload.exp) {
+    const expMs = Date.parse(payload.exp);
+    if (!Number.isFinite(expMs) || Date.now() > expMs) {
+      throw new Error('Co-author verification token has expired.');
+    }
+  }
+  if (options?.bookId && payload.bookId && payload.bookId !== options.bookId) {
+    throw new Error('Co-author verification token was issued for a different book.');
+  }
 
-  const signBase = `${payload.name}|${payload.penName}|${payload.role}|${payload.deviceId}|${payload.issuedAt}`;
+  const signBase =
+    payload.exp !== undefined || payload.bookId !== undefined
+      ? `${payload.name}|${payload.penName}|${payload.role}|${payload.deviceId}|${payload.issuedAt}|${payload.exp ?? ''}|${payload.bookId ?? ''}`
+      : `${payload.name}|${payload.penName}|${payload.role}|${payload.deviceId}|${payload.issuedAt}`;
   if (payload.signature.startsWith('ecdsa.') && typeof crypto !== 'undefined' && crypto.subtle) {
     const pubJwk = JSON.parse(payload.publicKeyJwk) as JsonWebKey;
     const fp = await computeSha256Hex(`${payload.publicKeyJwk}:${payload.deviceId}`);
@@ -367,6 +390,7 @@ export async function addVerifiedCoAuthorFromToken(
 ): Promise<{ project: BookProject; collaborator: Collaborator }> {
   const { payload, sameDevice } = await parseAndVerifyCoAuthorToken(token, {
     requireDistinctDevice: options?.requireDistinctDevice ?? true,
+    bookId: project.id,
   });
   const role = options?.roleOverride ?? payload.role;
   const next = normalizeProjectDefaults(project);
@@ -397,6 +421,7 @@ export async function addVerifiedCoAuthorFromToken(
     permissions: { ...DEFAULT_ROLE_PERMISSIONS[role] },
   };
   next.collaborators = [...(next.collaborators ?? []), entry];
+  clearStaleManuscriptSeal(next);
   return { project: next, collaborator: entry };
 }
 
@@ -437,12 +462,14 @@ export function addCollaborator(
     },
   };
   next.collaborators = [...(next.collaborators ?? []), entry];
+  clearStaleManuscriptSeal(next);
   return next;
 }
 
 export function removeCollaborator(project: BookProject, collaboratorId: string): BookProject {
   const next = normalizeProjectDefaults(project);
   next.collaborators = (next.collaborators ?? []).filter((c) => c.id !== collaboratorId);
+  clearStaleManuscriptSeal(next);
   return next;
 }
 
@@ -503,6 +530,7 @@ export function acceptSceneAnnotation(
     });
     scene.content = scene.content.replace(ann.quote, ann.suggestion);
     scene.updatedAt = new Date().toISOString();
+    clearStaleManuscriptSeal(next);
     replaced = true;
   }
 

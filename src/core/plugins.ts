@@ -317,31 +317,73 @@ export function isSafeRegexPattern(pattern: string): boolean {
   if (typeof pattern !== 'string') return false;
   const trimmed = pattern.trim();
   if (trimmed.length === 0 || trimmed.length > 120) return false;
-  // Block backreferences, lookbehinds, nested quantifiers e.g. (a+)+, ((?:a+))+, and quantified alternations (a|a)+
+  // Block backreferences and lookbehinds
   if (/\\[1-9]/.test(trimmed)) return false;
   if (/\(\?<[=!]/.test(trimmed)) return false;
-  if (/\([^)]*[+*][^)]*\)[+*?{]/.test(trimmed)) return false;
   if (/[+*]\s*[+*]/.test(trimmed)) return false;
-  if (/\((?:[^()|]*\|)+[^()]*\)[+*?{]/.test(trimmed)) return false;
-  let parenDepth = 0;
-  let hasQuantifierInsideParen = false;
+
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [
+    { hasQuantifier: false, hasAlternation: false },
+  ];
+  let inClass = false;
+
+  const readQuantifierEnd = (idx: number): number | null => {
+    const ch = trimmed[idx];
+    if (!ch) return null;
+    if (ch === '+' || ch === '*' || ch === '?') return idx;
+    if (ch === '{') {
+      const m = /^\{\d+(?:,\d*)?\}/.exec(trimmed.slice(idx));
+      if (m) return idx + m[0].length - 1;
+    }
+    return null;
+  };
+
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i];
     if (ch === '\\') {
       i++;
       continue;
     }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
     if (ch === '(') {
-      parenDepth++;
-    } else if (ch === ')') {
-      if (parenDepth > 0) parenDepth--;
-      const nextCh = trimmed[i + 1] || '';
-      if (hasQuantifierInsideParen && /[+*?{]/.test(nextCh)) {
-        return false;
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === ')') {
+      const frame = groupStack.length > 1 ? groupStack.pop()! : { hasQuantifier: false, hasAlternation: false };
+      const qEnd = readQuantifierEnd(i + 1);
+      if (qEnd !== null) {
+        if (frame.hasQuantifier || frame.hasAlternation) {
+          return false;
+        }
+        groupStack[groupStack.length - 1].hasQuantifier = true;
+        i = qEnd;
+      } else {
+        const parent = groupStack[groupStack.length - 1];
+        if (frame.hasQuantifier) parent.hasQuantifier = true;
+        if (frame.hasAlternation) parent.hasAlternation = true;
       }
-      if (parenDepth === 0) hasQuantifierInsideParen = false;
-    } else if (parenDepth > 0 && (ch === '+' || ch === '*')) {
-      hasQuantifierInsideParen = true;
+      continue;
+    }
+    if (ch === '|') {
+      groupStack[groupStack.length - 1].hasAlternation = true;
+      continue;
+    }
+    const qEnd = readQuantifierEnd(i);
+    if (qEnd !== null) {
+      // Unbounded adjacent quantified atoms like (a?){25} or {1,99}+ inside parent group
+      groupStack[groupStack.length - 1].hasQuantifier = true;
+      i = qEnd;
+      if (trimmed[i + 1] === '?' || trimmed[i + 1] === '+') i++;
+      const stacked = readQuantifierEnd(i + 1);
+      if (stacked !== null) return false;
     }
   }
   try {
@@ -468,7 +510,12 @@ export function validateExternalExtensionManifest(rawJson: string): QuillvibePlu
         pattern,
         flags: finalFlags,
         markKind,
-        replacement: typeof ro.replacement === 'string' ? ro.replacement.slice(0, 120) : undefined,
+        replacement:
+          typeof ro.replacement === 'string' && ro.replacement.trim().length > 0
+            ? assertCleanString(ro.replacement, `rules[${idx}].replacement`, 120)
+            : typeof ro.replacement === 'string'
+              ? ''
+              : undefined,
         note: assertCleanString(ro.note, `rules[${idx}].note`, 200),
       };
     });
@@ -606,7 +653,19 @@ export function loadInstalledExtensions(): InstalledExtension[] {
             if (item.source === 'integrated') {
               integratedState.set(item.manifest.id, item);
             } else {
-              savedExternal.push(item);
+              try {
+                const revalidated = validateExternalExtensionManifest(JSON.stringify(item.manifest));
+                const allowedPerms = (item.grantedPermissions ?? []).filter((p) =>
+                  revalidated.permissions.includes(p),
+                );
+                savedExternal.push({
+                  ...item,
+                  manifest: revalidated,
+                  grantedPermissions: allowedPerms,
+                });
+              } catch {
+                // Drop corrupted or unsafe stored extension manifests
+              }
             }
           }
         }
@@ -722,7 +781,9 @@ export function runExtensionRulesOnScene(
 
   for (const rule of rules) {
     if (!isSafeRegexPattern(rule.pattern)) continue;
-    const regex = new RegExp(rule.pattern, rule.flags || 'g');
+    const rawFlags = (rule.flags || 'g').replace(/[^gimsu]/g, '');
+    const safeFlags = rawFlags.includes('g') ? rawFlags : `g${rawFlags}`;
+    const regex = new RegExp(rule.pattern, safeFlags);
     let ruleMatches = 0;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(content)) !== null) {

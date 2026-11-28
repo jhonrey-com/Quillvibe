@@ -24,7 +24,8 @@ let sortMode: OutlineSortMode = 'order';
 const collapsedOutlineChapterIds = new Set<string>();
 
 function escapeCsvCell(val: string | number): string {
-  const s = String(val ?? '');
+  const raw = String(val ?? '');
+  const s = typeof val === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -125,7 +126,7 @@ export function renderOutlineView(container: HTMLElement, actions: AppActions): 
           const csv = rows.map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
           const out = await exportGenericFile({
             suggestedName: `${project.title || 'outline'}-ledger`,
-            extension: 'md',
+            extension: 'csv',
             description: 'Outline Ledger CSV Table',
             mimeType: 'text/csv;charset=utf-8',
             textContent: csv,

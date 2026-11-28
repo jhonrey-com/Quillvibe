@@ -75,7 +75,7 @@ export const ICON_DIRECTORY: readonly IconDirectoryEntry[] = [
     icon: 'course',
     name: 'Book Writing Course',
     location: 'Topbar',
-    meaning: 'Launches the 10-module hands-on course for writing, protecting, and publishing a complete book in Quillvibe.',
+    meaning: 'Launches the 23-module hands-on course for writing, protecting, and publishing a complete book in Quillvibe.',
   },
   {
     icon: 'help',

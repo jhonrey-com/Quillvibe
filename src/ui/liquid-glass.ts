@@ -451,7 +451,13 @@ export class LiquidGlassControl<T extends string = string> {
     });
 
     this.heartbeatTimer = window.setInterval(() => {
-      if (!this.destroyed && this.isVisible && !document.hidden) {
+      if (
+        !this.destroyed &&
+        this.isVisible &&
+        !document.hidden &&
+        this.element.isConnected &&
+        !this.element.classList.contains('lg-surface-solid')
+      ) {
         this.sampleBackdrop(false);
       }
     }, 220);

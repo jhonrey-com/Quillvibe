@@ -1,4 +1,5 @@
-import { parseExtensionFile, safeJsonParse } from './extensions';
+import { applyOpenedExtensionFile, parseExtensionFile, safeJsonParse } from './extensions';
+import { verifyProjectAuthorKeyIntegrity } from './identity';
 import type { BookProject } from './types';
 
 export interface EnterpriseSyncConfig {
@@ -48,12 +49,23 @@ export const ENTERPRISE_SERVER_CONTRACT_DOC = `Quillvibe Self-Hosted / Website S
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.+$/, '');
-  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1') {
+  if (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '0.0.0.0' ||
+    lower === '[::1]' ||
+    lower === '::1' ||
+    lower === '[::]' ||
+    lower === '::'
+  ) {
     return true;
   }
-  const stripped = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
-  if (stripped.startsWith('fe80:') || stripped.startsWith('fc') || stripped.startsWith('fd') || stripped === '::ffff:127.0.0.1') {
+  let stripped = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (stripped.startsWith('fe80:') || stripped.startsWith('fc') || stripped.startsWith('fd')) {
     return true;
+  }
+  if (stripped.startsWith('::ffff:')) {
+    stripped = stripped.slice(7);
   }
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(stripped);
   if (!m) return false;
@@ -62,9 +74,11 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
   const c = Number(m[3]);
   const d = Number(m[4]);
   if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-  if (a === 10 || a === 127) return true;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
 }
 
@@ -207,7 +221,12 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, credentials: 'omit' });
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'omit',
+      redirect: 'error',
+    });
   } finally {
     window.clearTimeout(timer);
   }
@@ -254,6 +273,7 @@ export async function pullBookFromEnterpriseServer(
   cfg: EnterpriseSyncConfig,
   token: string,
   currentBook: BookProject,
+  options?: { requireAuthorSignature?: boolean },
 ): Promise<{ rawJson: string; sha256: string }> {
   const check = validateSyncServerUrl(cfg.baseUrl);
   if (!check.ok) throw new Error(check.error);
@@ -277,8 +297,21 @@ export async function pullBookFromEnterpriseServer(
     !(parsedJson as Record<string, unknown>).magic
       ? ((parsedJson as Record<string, unknown>).content as string)
       : text;
-  // Validate envelope structure before returning to caller
-  parseExtensionFile(candidateRaw, 'enterprise-sync.qv');
+  // Validate envelope structure and cryptographic Author Key seal before returning
+  const parsed = parseExtensionFile(candidateRaw, 'enterprise-sync.qv');
+  if (parsed.extension !== '.qv') {
+    throw new Error('Remote sync rejected: server returned a non-.qv package.');
+  }
+  const applied = applyOpenedExtensionFile(parsed, currentBook);
+  const keyCheck = await verifyProjectAuthorKeyIntegrity(applied.project);
+  if (!keyCheck.ok) {
+    throw new Error(keyCheck.reason || 'Remote manuscript Author Key verification failed.');
+  }
+  const requireSig =
+    options?.requireAuthorSignature ?? Boolean(currentBook.publishing?.enterpriseRequireSignedSync);
+  if (requireSig && !applied.project.authorIdentity?.manuscriptDigest) {
+    throw new Error('Remote sync rejected: team sync requires a signed Author Key manuscript seal.');
+  }
   const sha256 = await computeSha256Hex(candidateRaw);
   return { rawJson: candidateRaw, sha256 };
 }

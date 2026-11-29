@@ -2,7 +2,6 @@ import type { AppActions } from '../core/app-context';
 import {
   exportCoverDataUrlDownload,
   exportGenericFile,
-  isTauriRuntime,
 } from '../core/bridge';
 import { getActiveSessionPermissions } from '../core/collab';
 import {
@@ -30,6 +29,27 @@ import {
   resolveFaceBackdrop,
   snapValueToGrid,
 } from '../core/cover';
+import {
+  autoSmoothCatmullRom,
+  buildSvgPathD,
+  computePathBounds,
+  convertShapeToPathLayer,
+  findNearestSegmentOnPath,
+  fitFreehandPointsToBezier,
+  flipPathLayer,
+  getInHandle,
+  getOutHandle,
+  joinTwoOpenPaths,
+  offsetPathLayer,
+  outlineStrokeToPath,
+  performPathfinderBoolean,
+  reversePathDirection,
+  scalePathLayerToBounds,
+  simplifyPathLayer,
+  splitPathAtAnchor,
+  subdivideCubicSegment,
+  translatePathLayer,
+} from '../core/cover-vector';
 import {
   COVER_ZOOM_PRESETS,
   classifyCanvasWheelGesture,
@@ -59,6 +79,7 @@ import type {
   CoverFaceBlockKey,
   CoverFaceId,
   CoverGraphicLayer,
+  CoverPathLayer,
   CoverPathPoint,
   CoverShapeKind,
   CoverShapeLayer,
@@ -84,6 +105,19 @@ type StudioToolTab =
   | 'draw'
   | 'variants'
   | 'collab';
+type StudioCanvasTool =
+  | 'select'
+  | 'direct'
+  | 'pen'
+  | 'curvature'
+  | 'pencil'
+  | 'line'
+  | 'rect-draw'
+  | 'ellipse-draw'
+  | 'poly-draw'
+  | 'scissors'
+  | 'eyedropper'
+  | 'hand';
 type InspectorTab = 'properties' | 'layers';
 
 const UPLOADS_SHELF_STORAGE_KEY = 'quillvibe.coverUploadsShelf.v1';
@@ -105,8 +139,14 @@ const SHAPES_CATALOG: Array<{ kind: CoverShapeKind; label: string }> = [
   { kind: 'triangle', label: 'Triangle' },
   { kind: 'diamond', label: 'Diamond Crest' },
   { kind: 'octagon', label: 'Octagon Plate' },
-  { kind: 'polygon', label: 'Hexagon' },
-  { kind: 'star', label: 'Five-Point Star' },
+  { kind: 'polygon', label: 'Polygon' },
+  { kind: 'star', label: 'Star' },
+  { kind: 'burst', label: 'Sunburst Seal' },
+  { kind: 'wave', label: 'Editorial Wave' },
+  { kind: 'crescent', label: 'Crescent Moon' },
+  { kind: 'shield', label: 'Heraldic Shield' },
+  { kind: 'cross', label: 'Swiss Cross' },
+  { kind: 'parallelogram', label: 'Angled Slash' },
   { kind: 'arrow', label: 'Arrow Pointer' },
   { kind: 'line', label: 'Rule Line' },
   { kind: 'frame', label: 'Border Frame' },
@@ -133,17 +173,20 @@ let activeAssetDrag: StudioDragPayload | null = null;
 let coverWrapMode: CoverPreviewMode = 'front';
 let activeEditFace: CoverFaceId = 'front';
 let activeToolTab: StudioToolTab = 'templates';
+let activeCanvasTool: StudioCanvasTool = 'select';
+let activePathNodeIndex: number | null = null;
 let activeInspectorTab: InspectorTab = 'properties';
 let activeSelectionKind: SelectionKind = 'none';
 let activeElementKey: CoverElementKey = 'title';
 let activeFaceElementKey: CoverFaceBlockKey | '' = '';
 let activeLayerId = '';
-let drawBrushMode: 'off' | 'freehand' | 'pen' = 'off';
 let drawStrokeColor = '#c7a97b';
 let drawStrokeWidth = 3;
+let drawStrokeDash: NonNullable<CoverPathLayer['strokeDash']> = 'solid';
 let drawFillColor = 'transparent';
 let drawClosedPath = false;
 let drawBlendMode: CoverBlendMode = 'normal';
+let pencilSmoothing = 0.55;
 let pendingPenPoints: CoverPathPoint[] = [];
 let commentPinMode = false;
 let compareLeftVariantId = '';
@@ -156,6 +199,7 @@ let studioClipboard: Array<
   | { kind: 'text'; layer: CoverTextLayer }
   | { kind: 'shape'; layer: CoverShapeLayer }
   | { kind: 'graphic'; layer: CoverGraphicLayer }
+  | { kind: 'path'; layer: CoverPathLayer }
 > = [];
 let sliderUndoBaseline: BookCoverConfig | null = null;
 let activeCoverKeyHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -272,6 +316,7 @@ function setSingleSelection(
     ...(cover.shapeLayers ?? []).map((s) => ({ kind: 'shape' as const, id: s.id, groupId: s.groupId })),
     ...(cover.graphicLayers ?? []).map((g) => ({ kind: 'graphic' as const, id: g.id, groupId: g.groupId })),
     ...(cover.textLayers ?? []).map((t) => ({ kind: 'text' as const, id: t.id, groupId: t.groupId })),
+    ...(cover.pathLayers ?? []).map((p) => ({ kind: 'path' as const, id: p.id, groupId: p.groupId })),
   ];
   const clicked = grouped.find((l) => l.kind === kind && l.id === idOrKey);
   if (clicked?.groupId) {
@@ -287,6 +332,7 @@ function clearCoverSelection(): void {
   activeSelectionKind = 'none';
   activeLayerId = '';
   activeFaceElementKey = '';
+  activePathNodeIndex = null;
   selectedLayerKeys.clear();
 }
 
@@ -416,6 +462,12 @@ function renderMiniShapeIcon(kind: CoverShapeKind): SVGSVGElement {
   else if (kind === 'octagon') svg.appendChild(svgEl('polygon', { points: '10,3 18,3 23,8 23,14 18,19 10,19 5,14 5,8' }));
   else if (kind === 'polygon') svg.appendChild(svgEl('polygon', { points: '14,2 22,6.5 22,15.5 14,20 6,15.5 6,6.5' }));
   else if (kind === 'star') svg.appendChild(svgEl('polygon', { points: '14,2 17,8 24,9 19,13.5 20,20 14,17 8,20 9,13.5 4,9 11,8' }));
+  else if (kind === 'burst') svg.appendChild(svgEl('polygon', { points: '14,2 16,6 20,4 19,8 24,9 21,12 24,15 19,16 20,20 16,18 14,21 12,18 8,20 9,16 4,15 7,12 4,9 9,8 8,4 12,6' }));
+  else if (kind === 'wave') svg.appendChild(svgEl('path', { d: 'M3 18V10c3-4 7-4 11 0s8 4 11 0v8Z', fill: 'currentColor', 'fill-opacity': 0.25 }));
+  else if (kind === 'crescent') svg.appendChild(svgEl('path', { d: 'M16 4a8 8 0 1 0 5 14 6 6 0 1 1-5-14Z', fill: 'currentColor', 'fill-opacity': 0.25 }));
+  else if (kind === 'shield') svg.appendChild(svgEl('path', { d: 'M6 3h16v8c0 5-8 9-8 9s-8-4-8-9V3Z', fill: 'currentColor', 'fill-opacity': 0.25 }));
+  else if (kind === 'cross') svg.appendChild(svgEl('polygon', { points: '11,3 17,3 17,8 22,8 22,14 17,14 17,19 11,19 11,14 6,14 6,8 11,8', fill: 'currentColor', 'fill-opacity': 0.25 }));
+  else if (kind === 'parallelogram') svg.appendChild(svgEl('polygon', { points: '8,4 24,4 20,18 4,18', fill: 'currentColor', 'fill-opacity': 0.25 }));
   else if (kind === 'arrow') svg.appendChild(svgEl('polygon', { points: '3,8 16,8 16,4 25,11 16,18 16,14 3,14' }));
   else if (kind === 'arch') svg.appendChild(svgEl('path', { d: 'M6 19V10a8 8 0 0 1 16 0v9Z' }));
   else if (kind === 'double-frame') {
@@ -532,13 +584,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const variants = cover.variants ?? [];
   const comments = cover.comments ?? [];
   const uploadedAssets = mergeUploadedAssets(cover.uploadedAssets ?? []);
-  const isDesktopProCover = isTauriRuntime();
-
-  if (!isDesktopProCover && (activeToolTab === 'draw' || activeToolTab === 'variants' || activeToolTab === 'collab')) {
-    activeToolTab = 'templates';
-    drawBrushMode = 'off';
-    commentPinMode = false;
-  }
+  const isDesktopProCover = true;
 
   const frontW = Math.round(trim.widthIn * 64);
   const frontH = Math.round(trim.heightIn * 64);
@@ -546,6 +592,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const snapGridEnabled = cover.snapToGrid !== false;
   const showGridOverlay = Boolean(cover.showGrid);
   const showBleedGuides = cover.showGuides !== false;
+  const clipToBoard = cover.clipToBoard !== false;
   const gridStepPct = clamp(cover.gridSizePx ?? 4, 2, 10);
   const detailMode: ToolbarDisplayMode = state.settings.toolbarDisplayMode;
 
@@ -585,6 +632,96 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const selectedKeysList = getSelectedLayersList();
   const hasSelection = selectedKeysList.length > 0 && activeSelectionKind !== 'none';
 
+  const setActiveCanvasTool = (tool: StudioCanvasTool) => {
+    activeCanvasTool = tool;
+    activePathNodeIndex = null;
+    commentPinMode = false;
+    pendingPenPoints = [];
+    renderCoverStudio(container, actions);
+  };
+
+  const getSelectedShapesAndPaths = () => {
+    const keys = new Set(selectedKeysList);
+    const shapes = shapeLayers.filter((s) => keys.has(`shape:${s.id}`));
+    const paths = pathLayers.filter((p) => keys.has(`path:${p.id}`));
+    return { shapes, paths };
+  };
+
+  const convertSelectedShapesToPaths = () => {
+    const { shapes } = getSelectedShapesAndPaths();
+    if (shapes.length === 0) return;
+    const shapeIds = new Set(shapes.map((s) => s.id));
+    const converted = shapes.map((s) => convertShapeToPathLayer(s));
+    selectedLayerKeys.clear();
+    for (const p of converted) selectedLayerKeys.add(`path:${p.id}`);
+    activeSelectionKind = 'path';
+    activeLayerId = converted[converted.length - 1].id;
+    activePathNodeIndex = null;
+    mutateCover(actions, (c) => ({
+      ...c,
+      shapeLayers: (c.shapeLayers ?? []).filter((s) => !shapeIds.has(s.id)),
+      pathLayers: [...(c.pathLayers ?? []), ...converted],
+    }));
+    actions.notify(`Converted ${converted.length} shape${converted.length > 1 ? 's' : ''} to editable path`);
+  };
+
+  const runPathfinderOnSelection = (mode: 'unite' | 'subtract' | 'intersect' | 'exclude') => {
+    const { shapes, paths } = getSelectedShapesAndPaths();
+    const combined: CoverPathLayer[] = [
+      ...paths,
+      ...shapes.map((s) => convertShapeToPathLayer(s)),
+    ];
+    if (combined.length < 2) {
+      actions.notify('Shift+Click or marquee 2+ shapes/paths on the same face for Pathfinder.');
+      return;
+    }
+    const targetFace = combined[0].face;
+    const sameFaceInputs = combined.filter((p) => p.face === targetFace);
+    if (sameFaceInputs.length < 2) {
+      actions.notify('Pathfinder operates on shapes/paths placed on the same cover face.');
+      return;
+    }
+    const result = performPathfinderBoolean(sameFaceInputs, mode);
+    if (!result) {
+      actions.notify('Pathfinder produced an empty region (shapes may not overlap).');
+      return;
+    }
+    const consumedShapeIds = new Set(shapes.filter((s) => s.face === targetFace).map((s) => s.id));
+    const consumedPathIds = new Set(paths.filter((p) => p.face === targetFace).map((p) => p.id));
+    selectedLayerKeys.clear();
+    selectedLayerKeys.add(`path:${result.id}`);
+    activeSelectionKind = 'path';
+    activeLayerId = result.id;
+    activePathNodeIndex = null;
+    mutateCover(actions, (c) => ({
+      ...c,
+      shapeLayers: (c.shapeLayers ?? []).filter((s) => !consumedShapeIds.has(s.id)),
+      pathLayers: [...(c.pathLayers ?? []).filter((p) => !consumedPathIds.has(p.id)), result],
+    }));
+  };
+
+  const joinSelectedOpenPaths = () => {
+    const { paths } = getSelectedShapesAndPaths();
+    const openPaths = paths.filter((p) => !p.closed && p.points.length >= 2);
+    if (openPaths.length < 2) {
+      actions.notify('Select 2+ open paths on the same face to join endpoints.');
+      return;
+    }
+    let merged = openPaths[0];
+    for (let i = 1; i < openPaths.length; i++) {
+      merged = joinTwoOpenPaths(merged, openPaths[i]);
+    }
+    const consumed = new Set(openPaths.map((p) => p.id));
+    selectedLayerKeys.clear();
+    selectedLayerKeys.add(`path:${merged.id}`);
+    activeSelectionKind = 'path';
+    activeLayerId = merged.id;
+    mutateCover(actions, (c) => ({
+      ...c,
+      pathLayers: [...(c.pathLayers ?? []).filter((p) => !consumed.has(p.id)), merged],
+    }));
+  };
+
   // Persist upload onto project cover + localStorage shelf
   const registerUploadedAsset = (c: BookCoverConfig, name: string, url: string, kind: 'svg' | 'image'): BookCoverConfig => {
     const cleanName = name.replace(/\.(svg|png|jpe?g|webp)$/i, '').slice(0, 38) || 'Artwork';
@@ -605,8 +742,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
       const url = await downscaleImageFileToDataUrl(file, 1000);
       const layer = createGraphicLayerFromDataUrl(face, file.name, url, isSvg ? 'svg' : 'image');
-      layer.xPct = clamp(Math.round(xPct), 6, 94);
-      layer.yPct = clamp(Math.round(yPct), 6, 94);
+      layer.xPct = clamp(Math.round(xPct), -40, 140);
+      layer.yPct = clamp(Math.round(yPct), -40, 140);
       layer.zIndex = 24;
       setSingleSelection(cover, 'graphic', layer.id, false);
       mutateCover(actions, (c) => {
@@ -623,8 +760,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   };
 
   const placeStudioPayloadAt = (face: CoverFaceId, payload: StudioDragPayload, xPct = 50, yPct = 50) => {
-    const cx = clamp(Number(xPct.toFixed(1)), 10, 90);
-    const cy = clamp(Number(yPct.toFixed(1)), 10, 90);
+    const cx = clamp(Number(xPct.toFixed(1)), -40, 140);
+    const cy = clamp(Number(yPct.toFixed(1)), -40, 140);
     if (payload.kind === 'text') {
       const created = createTextLayer(face, payload.sample || 'Display Copy', cover.textColor);
       created.fontSize = payload.fontSize ?? 22;
@@ -899,6 +1036,13 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         'Show print trim and safe-zone margin border',
         () => mutateCover(actions, (c) => ({ ...c, showGuides: !showBleedGuides }), true, false),
       ),
+      makeToolToggleBtn(
+        'trim-clip',
+        'Trim View',
+        clipToBoard,
+        'Toggle board edge clipping (off reveals full pasteboard bleed)',
+        () => mutateCover(actions, (c) => ({ ...c, clipToBoard: !clipToBoard }), true, false),
+      ),
     ),
     el(
       'div',
@@ -999,7 +1143,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     { id: 'background', ic: 'palette', label: 'Backdrop', desc: 'Gradients, colors & photo FX for all cover parts' },
     ...(isDesktopProCover
       ? [
-          { id: 'draw' as const, ic: 'draft-sheet' as const, label: 'Draw', desc: 'Freehand brush & pen strokes' },
+          { id: 'draw' as const, ic: 'pen-tool' as const, label: 'Vector', desc: 'Pen, Curvature, Node Editor, Pencil & Pathfinder' },
           { id: 'variants' as const, ic: 'split' as const, label: 'Drafts', desc: 'Save & compare cover drafts' },
           { id: 'collab' as const, ic: 'collab' as const, label: 'Collab', desc: 'Review pins & .qvdesign exchange' },
         ]
@@ -1692,6 +1836,15 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       attrs: { type: 'range', min: 1, max: 24, step: 1, value: drawStrokeWidth },
       on: { input: () => { drawStrokeWidth = Number(strokeWIn.value); } },
     });
+    const dashIn = el(
+      'select',
+      { className: 'bv-input', on: { change: () => { drawStrokeDash = dashIn.value as NonNullable<CoverPathLayer['strokeDash']>; } } },
+      el('option', { text: 'Solid Stroke', attrs: { value: 'solid', selected: drawStrokeDash === 'solid' } }),
+      el('option', { text: 'Dashed', attrs: { value: 'dashed', selected: drawStrokeDash === 'dashed' } }),
+      el('option', { text: 'Dotted', attrs: { value: 'dotted', selected: drawStrokeDash === 'dotted' } }),
+      el('option', { text: 'Dash-Dot', attrs: { value: 'dash-dot', selected: drawStrokeDash === 'dash-dot' } }),
+      el('option', { text: 'Long Dash', attrs: { value: 'long-dash', selected: drawStrokeDash === 'long-dash' } }),
+    );
     const blendSel = el(
       'select',
       { className: 'bv-input', on: { change: () => { drawBlendMode = blendSel.value as CoverBlendMode; } } },
@@ -1702,68 +1855,154 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       attrs: { type: 'checkbox', role: 'switch', checked: drawClosedPath },
       on: { change: () => { drawClosedPath = closedChk.checked; } },
     });
+    const smoothRange = el('input', {
+      attrs: { type: 'range', min: 0.1, max: 1, step: 0.05, value: pencilSmoothing },
+      on: { change: () => { pencilSmoothing = Number(smoothRange.value); } },
+    });
+
+    const toolBtn = (t: StudioCanvasTool, lbl: string) =>
+      el('button', {
+        className: `bv-mini-btn${activeCanvasTool === t ? ' is-active' : ''}`,
+        text: lbl,
+        attrs: { type: 'button' },
+        on: { click: () => setActiveCanvasTool(t) },
+      });
+
+    const commitPendingPen = (forceClose: boolean) => {
+      if (pendingPenPoints.length < 2) return;
+      const pts = activeCanvasTool === 'curvature'
+        ? autoSmoothCatmullRom(pendingPenPoints, forceClose || drawClosedPath, 0.28)
+        : pendingPenPoints.map((p) => ({ ...p }));
+      const created = createPathLayer(activeTargetFace(), pts, {
+        name: `Vector Path ${(cover.pathLayers?.length ?? 0) + 1}`,
+        closed: forceClose || drawClosedPath,
+        strokeColor: drawStrokeColor,
+        strokeWidth: drawStrokeWidth,
+        fillColor: forceClose || drawClosedPath ? fillColIn.value : 'transparent',
+        blendMode: drawBlendMode,
+      });
+      created.strokeDash = drawStrokeDash;
+      pendingPenPoints = [];
+      setSingleSelection(cover, 'path', created.id, false);
+      activeCanvasTool = 'select';
+      mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
+    };
+
+    const { shapes: selShapes, paths: selPaths } = getSelectedShapesAndPaths();
+    const canPathfinder = selShapes.length + selPaths.length >= 2;
+
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Vector Drawing & Brush' }),
-      el('p', { className: 'bv-label', text: 'Pick Freehand Brush to sketch on the cover, or Vector Pen to place points.' }),
+      el('span', { className: 'bv-panel-title', text: 'Vector Tools & Drawing' }),
+      el('p', { className: 'bv-label', text: 'Drag past board borders freely. Click or drag handles in Pen (P) to curve Béziers; press Enter to finish.' }),
       el(
         'div',
-        { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
-        el('button', {
-          className: `bv-mini-btn${drawBrushMode === 'freehand' ? ' is-active' : ''}`,
-          text: 'Freehand Brush',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              drawBrushMode = drawBrushMode === 'freehand' ? 'off' : 'freehand';
-              pendingPenPoints = [];
-              commentPinMode = false;
-              renderCoverStudio(container, actions);
-            },
-          },
-        }),
-        el('button', {
-          className: `bv-mini-btn${drawBrushMode === 'pen' ? ' is-active' : ''}`,
-          text: 'Vector Pen',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              drawBrushMode = drawBrushMode === 'pen' ? 'off' : 'pen';
-              pendingPenPoints = [];
-              commentPinMode = false;
-              renderCoverStudio(container, actions);
-            },
-          },
-        }),
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '5px' } },
+        toolBtn('pen', 'Pen (P)'),
+        toolBtn('curvature', 'Curvature (C)'),
+        toolBtn('pencil', 'Pencil (N)'),
+        toolBtn('direct', 'Direct Node (A)'),
+        toolBtn('line', 'Line (\\)'),
+        toolBtn('scissors', 'Scissors (K)'),
+        toolBtn('eyedropper', 'Eyedropper (I)'),
+        toolBtn('select', 'Select (V)'),
       ),
-      ...(drawBrushMode === 'pen' && pendingPenPoints.length >= 2
+      ...((activeCanvasTool === 'pen' || activeCanvasTool === 'curvature') && pendingPenPoints.length >= 1
         ? [
-            el('button', {
-              className: 'bv-btn bv-btn-primary',
-              text: `Commit Path (${pendingPenPoints.length} pts)`,
-              attrs: { type: 'button' },
-              on: {
-                click: () => {
-                  const created = createPathLayer(activeTargetFace(), pendingPenPoints, {
-                    name: `Vector Path ${(cover.pathLayers?.length ?? 0) + 1}`,
-                    closed: drawClosedPath,
-                    strokeColor: drawStrokeColor,
-                    strokeWidth: drawStrokeWidth,
-                    fillColor: drawClosedPath ? fillColIn.value : 'transparent',
-                    blendMode: drawBlendMode,
-                  });
-                  pendingPenPoints = [];
-                  setSingleSelection(cover, 'path', created.id, false);
-                  mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
+            el(
+              'div',
+              { style: { display: 'flex', gap: '5px', flexWrap: 'wrap' } },
+              ...(pendingPenPoints.length >= 2
+                ? [
+                    el('button', {
+                      className: 'bv-mini-btn bv-btn-primary',
+                      text: `Commit (${pendingPenPoints.length} pts)`,
+                      attrs: { type: 'button' },
+                      on: { click: () => commitPendingPen(false) },
+                    }),
+                    el('button', {
+                      className: 'bv-mini-btn',
+                      text: 'Close Path',
+                      attrs: { type: 'button' },
+                      on: { click: () => commitPendingPen(true) },
+                    }),
+                  ]
+                : []),
+              el('button', {
+                className: 'bv-mini-btn',
+                text: 'Undo Pt',
+                attrs: { type: 'button' },
+                on: {
+                  click: () => {
+                    pendingPenPoints.pop();
+                    renderCoverStudio(container, actions);
+                  },
                 },
-              },
-            }),
+              }),
+              el('button', {
+                className: 'bv-mini-btn',
+                text: 'Discard',
+                attrs: { type: 'button' },
+                on: {
+                  click: () => {
+                    pendingPenPoints = [];
+                    renderCoverStudio(container, actions);
+                  },
+                },
+              }),
+            ),
           ]
         : []),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Color' }), strokeColIn),
+      el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Color' }), strokeColIn),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Color' }), fillColIn),
+      ),
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${drawStrokeWidth}px)` }), strokeWIn),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Dash' }), dashIn),
       el('label', { className: 'bv-check-row' }, closedChk, el('span', { text: 'Close Path & Fill Interior' })),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Color' }), fillColIn),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Pencil Smoothing (${Math.round(pencilSmoothing * 100)}%)` }), smoothRange),
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer Blend Mode' }), blendSel),
+      el('hr', { style: { border: '0', borderTop: '1px solid var(--border-subtle)', margin: '6px 0' } }),
+      el('span', { className: 'bv-panel-title', text: 'Pathfinder & Vector Ops' }),
+      el(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '5px' } },
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Shape → Path',
+          attrs: { type: 'button', disabled: selShapes.length > 0 ? undefined : true },
+          on: { click: convertSelectedShapesToPaths },
+        }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Join Paths',
+          attrs: { type: 'button', disabled: selPaths.filter((p) => !p.closed).length >= 2 ? undefined : true },
+          on: { click: joinSelectedOpenPaths },
+        }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Unite',
+          attrs: { type: 'button', disabled: canPathfinder ? undefined : true },
+          on: { click: () => runPathfinderOnSelection('unite') },
+        }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Minus Front',
+          attrs: { type: 'button', disabled: canPathfinder ? undefined : true },
+          on: { click: () => runPathfinderOnSelection('subtract') },
+        }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Intersect',
+          attrs: { type: 'button', disabled: canPathfinder ? undefined : true },
+          on: { click: () => runPathfinderOnSelection('intersect') },
+        }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Exclude (XOR)',
+          attrs: { type: 'button', disabled: canPathfinder ? undefined : true },
+          on: { click: () => runPathfinderOnSelection('exclude') },
+        }),
+      ),
     );
   } else if (isDesktopProCover && activeToolTab === 'variants') {
     const variantNameIn = el('input', {
@@ -1907,7 +2146,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         on: {
           click: () => {
             commentPinMode = !commentPinMode;
-            drawBrushMode = 'off';
+            activeCanvasTool = 'select';
             renderCoverStudio(container, actions);
           },
         },
@@ -1993,6 +2232,12 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     for (const s of shapeLayers) {
       if (keys.has(`shape:${s.id}`)) boxes.push({ id: `shape:${s.id}`, left: s.xPct - s.widthPct / 2, top: s.yPct - s.heightPct / 2, width: s.widthPct, height: s.heightPct });
     }
+    for (const p of pathLayers) {
+      if (keys.has(`path:${p.id}`)) {
+        const b = computePathBounds(p);
+        boxes.push({ id: `path:${p.id}`, left: b.left, top: b.top, width: b.width, height: b.height });
+      }
+    }
     for (const g of graphicLayers) {
       if (keys.has(`graphic:${g.id}`)) boxes.push({ id: `graphic:${g.id}`, left: g.xPct - g.widthPct / 2, top: g.yPct - 10, width: g.widthPct, height: 20 });
     }
@@ -2029,7 +2274,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         const res = aligned.get(`element:${k}`);
         if (res) {
           const w = nextElements[k].widthPct ?? 76;
-          nextElements[k] = { ...nextElements[k], xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 4, 4, 96).toFixed(2)) };
+          nextElements[k] = { ...nextElements[k], xPct: Number(clamp(res.left + w / 2, -120, 220).toFixed(2)), yPct: Number(clamp(res.top + 4, -120, 220).toFixed(2)) };
         }
       }
       const nextFaces = { ...(c.faceElements ?? {}) };
@@ -2037,7 +2282,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         const res = aligned.get(`face-block:${fk}`);
         if (res && nextFaces[fk]) {
           const w = nextFaces[fk]!.widthPct ?? 80;
-          nextFaces[fk] = { ...nextFaces[fk]!, xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 5, 4, 96).toFixed(2)) };
+          nextFaces[fk] = { ...nextFaces[fk]!, xPct: Number(clamp(res.left + w / 2, -120, 220).toFixed(2)), yPct: Number(clamp(res.top + 5, -120, 220).toFixed(2)) };
         }
       }
       let nextBarcode = c.barcode;
@@ -2045,8 +2290,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       if (bcRes && nextBarcode) {
         nextBarcode = {
           ...nextBarcode,
-          xPct: Number(clamp(bcRes.left + nextBarcode.widthPct / 2, 4, 96).toFixed(2)),
-          yPct: Number(clamp(bcRes.top + nextBarcode.heightPct / 2, 4, 96).toFixed(2)),
+          xPct: Number(clamp(bcRes.left + nextBarcode.widthPct / 2, -120, 220).toFixed(2)),
+          yPct: Number(clamp(bcRes.top + nextBarcode.heightPct / 2, -120, 220).toFixed(2)),
         };
       }
       return {
@@ -2056,16 +2301,22 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         barcode: nextBarcode,
         shapeLayers: (c.shapeLayers ?? []).map((s) => {
           const res = aligned.get(`shape:${s.id}`);
-          return res ? { ...s, xPct: Number(clamp(res.left + s.widthPct / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + s.heightPct / 2, 4, 96).toFixed(2)) } : s;
+          return res ? { ...s, xPct: Number(clamp(res.left + s.widthPct / 2, -120, 220).toFixed(2)), yPct: Number(clamp(res.top + s.heightPct / 2, -120, 220).toFixed(2)) } : s;
+        }),
+        pathLayers: (c.pathLayers ?? []).map((p) => {
+          const res = aligned.get(`path:${p.id}`);
+          if (!res) return p;
+          const b = computePathBounds(p);
+          return translatePathLayer(p, res.left - b.left, res.top - b.top);
         }),
         graphicLayers: (c.graphicLayers ?? []).map((g) => {
           const res = aligned.get(`graphic:${g.id}`);
-          return res ? { ...g, xPct: Number(clamp(res.left + g.widthPct / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 10, 4, 96).toFixed(2)) } : g;
+          return res ? { ...g, xPct: Number(clamp(res.left + g.widthPct / 2, -120, 220).toFixed(2)), yPct: Number(clamp(res.top + 10, -120, 220).toFixed(2)) } : g;
         }),
         textLayers: (c.textLayers ?? []).map((t) => {
           const res = aligned.get(`text:${t.id}`);
           const w = t.widthPct ?? 72;
-          return res ? { ...t, xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 4, 4, 96).toFixed(2)) } : t;
+          return res ? { ...t, xPct: Number(clamp(res.left + w / 2, -120, 220).toFixed(2)), yPct: Number(clamp(res.top + 4, -120, 220).toFixed(2)) } : t;
         }),
       };
     });
@@ -2079,12 +2330,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       const addShapes: CoverShapeLayer[] = [];
       const addGraphics: CoverGraphicLayer[] = [];
       const addTexts: CoverTextLayer[] = [];
+      const addPaths: CoverPathLayer[] = [];
       for (const s of c.shapeLayers ?? []) {
         if (keys.has(`shape:${s.id}`)) {
           const nid = newId('dup');
-          addShapes.push({ ...s, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, s.xPct + 4), yPct: Math.min(92, s.yPct + 4) });
+          addShapes.push({ ...s, id: nid, groupId: undefined, templateSeeded: false, xPct: clamp(s.xPct + 4, -110, 210), yPct: clamp(s.yPct + 4, -110, 210) });
           nextSel.add(`shape:${nid}`);
           activeSelectionKind = 'shape';
+          activeLayerId = nid;
+          anyDuplicated = true;
+        }
+      }
+      for (const p of c.pathLayers ?? []) {
+        if (keys.has(`path:${p.id}`)) {
+          const nid = newId('dup');
+          addPaths.push({ ...translatePathLayer(structuredClone(p), 4, 4), id: nid, groupId: undefined });
+          nextSel.add(`path:${nid}`);
+          activeSelectionKind = 'path';
           activeLayerId = nid;
           anyDuplicated = true;
         }
@@ -2092,7 +2354,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       for (const g of c.graphicLayers ?? []) {
         if (keys.has(`graphic:${g.id}`)) {
           const nid = newId('dup');
-          addGraphics.push({ ...g, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, g.xPct + 4), yPct: Math.min(92, g.yPct + 4) });
+          addGraphics.push({ ...g, id: nid, groupId: undefined, templateSeeded: false, xPct: clamp(g.xPct + 4, -110, 210), yPct: clamp(g.yPct + 4, -110, 210) });
           nextSel.add(`graphic:${nid}`);
           activeSelectionKind = 'graphic';
           activeLayerId = nid;
@@ -2102,7 +2364,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       for (const t of c.textLayers ?? []) {
         if (keys.has(`text:${t.id}`)) {
           const nid = newId('dup');
-          addTexts.push({ ...t, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, t.xPct + 4), yPct: Math.min(92, t.yPct + 4) });
+          addTexts.push({ ...t, id: nid, groupId: undefined, templateSeeded: false, xPct: clamp(t.xPct + 4, -110, 210), yPct: clamp(t.yPct + 4, -110, 210) });
           nextSel.add(`text:${nid}`);
           activeSelectionKind = 'text';
           activeLayerId = nid;
@@ -2116,12 +2378,13 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       return {
         ...c,
         shapeLayers: [...(c.shapeLayers ?? []), ...addShapes],
+        pathLayers: [...(c.pathLayers ?? []), ...addPaths],
         graphicLayers: [...(c.graphicLayers ?? []), ...addGraphics],
         textLayers: [...(c.textLayers ?? []), ...addTexts],
       };
     });
     if (!anyDuplicated && activeSelectionKind !== 'none') {
-      actions.notify('Core book fields are unique; add extra Text Layers or duplicate shapes/graphics.');
+      actions.notify('Core book fields are unique; add extra Text Layers or duplicate shapes/graphics/paths.');
     }
   };
 
@@ -2188,12 +2451,15 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       shapeLayers: (c.shapeLayers ?? []).map((s) =>
         keys.has(`shape:${s.id}`) ? (axis === 'h' ? { ...s, flipX: !s.flipX } : { ...s, flipY: !s.flipY }) : s,
       ),
+      pathLayers: (c.pathLayers ?? []).map((p) =>
+        keys.has(`path:${p.id}`) ? flipPathLayer(p, axis) : p,
+      ),
     }));
   };
 
   const groupSelectedLayers = (ungroup = false) => {
     const keys = new Set(getSelectedLayersList());
-    const customKeys = Array.from(keys).filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:'));
+    const customKeys = Array.from(keys).filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:') || k.startsWith('path:'));
     if (customKeys.length < (ungroup ? 1 : 2)) {
       actions.notify(ungroup ? 'Select a grouped layer to ungroup.' : 'Shift+Click or drag marquee over 2+ layers to group.');
       return;
@@ -2204,6 +2470,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(`shape:${s.id}`) ? { ...s, groupId: gid } : s)),
       graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(`graphic:${g.id}`) ? { ...g, groupId: gid } : g)),
       textLayers: (c.textLayers ?? []).map((t) => (keys.has(`text:${t.id}`) ? { ...t, groupId: gid } : t)),
+      pathLayers: (c.pathLayers ?? []).map((p) => (keys.has(`path:${p.id}`) ? { ...p, groupId: gid } : p)),
     }));
   };
 
@@ -2211,6 +2478,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const keys = new Set(getSelectedLayersList());
     const copied: typeof studioClipboard = [];
     for (const s of shapeLayers) if (keys.has(`shape:${s.id}`)) copied.push({ kind: 'shape', layer: structuredClone(s) });
+    for (const p of pathLayers) if (keys.has(`path:${p.id}`)) copied.push({ kind: 'path', layer: structuredClone(p) });
     for (const g of graphicLayers) if (keys.has(`graphic:${g.id}`)) copied.push({ kind: 'graphic', layer: structuredClone(g) });
     for (const t of textLayers) if (keys.has(`text:${t.id}`)) copied.push({ kind: 'text', layer: structuredClone(t) });
     if (copied.length > 0) {
@@ -2225,22 +2493,28 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const nextSel = new Set<string>();
     mutateCover(actions, (c) => {
       const addShapes: CoverShapeLayer[] = [];
+      const addPaths: CoverPathLayer[] = [];
       const addGraphics: CoverGraphicLayer[] = [];
       const addTexts: CoverTextLayer[] = [];
       for (const item of studioClipboard) {
         const nid = newId('pst');
         if (item.kind === 'shape') {
-          addShapes.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          addShapes.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: clamp(item.layer.xPct + 4, -110, 210), yPct: clamp(item.layer.yPct + 4, -110, 210) });
           nextSel.add(`shape:${nid}`);
           activeSelectionKind = 'shape';
           activeLayerId = nid;
+        } else if (item.kind === 'path') {
+          addPaths.push({ ...translatePathLayer(structuredClone(item.layer), 4, 4), id: nid, face });
+          nextSel.add(`path:${nid}`);
+          activeSelectionKind = 'path';
+          activeLayerId = nid;
         } else if (item.kind === 'graphic') {
-          addGraphics.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          addGraphics.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: clamp(item.layer.xPct + 4, -110, 210), yPct: clamp(item.layer.yPct + 4, -110, 210) });
           nextSel.add(`graphic:${nid}`);
           activeSelectionKind = 'graphic';
           activeLayerId = nid;
         } else {
-          addTexts.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          addTexts.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: clamp(item.layer.xPct + 4, -110, 210), yPct: clamp(item.layer.yPct + 4, -110, 210) });
           nextSel.add(`text:${nid}`);
           activeSelectionKind = 'text';
           activeLayerId = nid;
@@ -2251,6 +2525,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       return {
         ...c,
         shapeLayers: [...(c.shapeLayers ?? []), ...addShapes],
+        pathLayers: [...(c.pathLayers ?? []), ...addPaths],
         graphicLayers: [...(c.graphicLayers ?? []), ...addGraphics],
         textLayers: [...(c.textLayers ?? []), ...addTexts],
       };
@@ -2261,8 +2536,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const keys = new Set(getSelectedLayersList());
     if (keys.size === 0) return;
     mutateCover(actions, (c) => {
-      const cx = (v: number) => Number(clamp(v + dxPct, 2, 98).toFixed(2));
-      const cy = (v: number) => Number(clamp(v + dyPct, 2, 98).toFixed(2));
+      const cx = (v: number) => Number(clamp(v + dxPct, -120, 220).toFixed(2));
+      const cy = (v: number) => Number(clamp(v + dyPct, -120, 220).toFixed(2));
       const nextElements = { ...c.elements };
       for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
         if (keys.has(`element:${k}`)) nextElements[k] = { ...nextElements[k], xPct: cx(nextElements[k].xPct), yPct: cy(nextElements[k].yPct) };
@@ -2277,6 +2552,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         faceElements: nextFaces,
         barcode: c.barcode && keys.has('barcode:main') ? { ...c.barcode, xPct: cx(c.barcode.xPct), yPct: cy(c.barcode.yPct) } : c.barcode,
         shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(`shape:${s.id}`) ? { ...s, xPct: cx(s.xPct), yPct: cy(s.yPct) } : s)),
+        pathLayers: (c.pathLayers ?? []).map((p) => (keys.has(`path:${p.id}`) ? translatePathLayer(p, dxPct, dyPct) : p)),
         graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(`graphic:${g.id}`) ? { ...g, xPct: cx(g.xPct), yPct: cy(g.yPct) } : g)),
         textLayers: (c.textLayers ?? []).map((t) => (keys.has(`text:${t.id}`) ? { ...t, xPct: cx(t.xPct), yPct: cy(t.yPct) } : t)),
       };
@@ -2289,12 +2565,29 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       setSingleSelection(cover, kind, idOrKey, false);
     }
     const targets = getSelectedLayersList();
+    const selShapeCnt = targets.filter((k) => k.startsWith('shape:')).length;
+    const selPathCnt = targets.filter((k) => k.startsWith('path:')).length;
+    const canPfMenu = selShapeCnt + selPathCnt >= 2;
     return [
       {
         heading: 'Selection Tools',
         items: [
-          ...(kind === 'shape' || kind === 'graphic' || kind === 'text'
+          ...(kind === 'shape' || kind === 'graphic' || kind === 'text' || kind === 'path'
             ? [{ label: 'Duplicate (Ctrl+D)', icon: 'copy-layer' as IconName, onSelect: duplicateSelectedLayers }]
+            : []),
+          ...(kind === 'shape' || selShapeCnt > 0
+            ? [{ label: 'Convert Shape to Path', icon: 'pen-tool' as IconName, onSelect: convertSelectedShapesToPaths }]
+            : []),
+          ...(kind === 'path'
+            ? [{ label: 'Edit Vector Nodes (A)', icon: 'direct-select' as IconName, onSelect: () => setActiveCanvasTool('direct') }]
+            : []),
+          ...(canPfMenu
+            ? [
+                { label: 'Pathfinder: Unite', icon: 'path-unite' as IconName, onSelect: () => runPathfinderOnSelection('unite') },
+                { label: 'Pathfinder: Minus Front', icon: 'path-subtract' as IconName, onSelect: () => runPathfinderOnSelection('subtract') },
+                { label: 'Pathfinder: Intersect', icon: 'path-intersect' as IconName, onSelect: () => runPathfinderOnSelection('intersect') },
+                { label: 'Pathfinder: Exclude', icon: 'path-exclude' as IconName, onSelect: () => runPathfinderOnSelection('exclude') },
+              ]
             : []),
           { label: 'Bring to Front', icon: 'bring-to-front', onSelect: () => bumpAnyZ(targets, 'front') },
           { label: 'Bring Forward (])', icon: 'bring-front', onSelect: () => bumpAnyZ(targets, 'forward') },
@@ -2304,7 +2597,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           { label: 'Center Horizontally', icon: 'align-center', onSelect: () => applyAlignToSelected('center-x') },
           { label: 'Align Right', icon: 'align-right', onSelect: () => applyAlignToSelected('right') },
           { label: 'Middle Vertically', icon: 'align-middle', onSelect: () => applyAlignToSelected('middle-y') },
-          ...(kind === 'graphic' || kind === 'shape'
+          ...(kind === 'graphic' || kind === 'shape' || kind === 'path'
             ? [
                 { label: 'Flip Horizontal', icon: 'flip-h' as IconName, onSelect: () => flipSelected('h') },
                 { label: 'Flip Vertical', icon: 'flip-v' as IconName, onSelect: () => flipSelected('v') },
@@ -2424,8 +2717,44 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
   const wrapRef: { el?: HTMLElement } = {};
 
-  const renderFaceLayers = (faceEl: HTMLElement, face: CoverFaceId) => {
-    // Support dropping both OS files AND Studio rail assets directly at cursor position
+  const getFacePixelDims = (face: CoverFaceId): { w: number; h: number } => {
+    const spinePx = Math.max(44, Math.round(spineInches * 64));
+    const flapPx = Math.round(frontW * 0.44);
+    if (face === 'spine') return { w: spinePx, h: frontH };
+    if (face === 'front-flap' || face === 'back-flap') return { w: flapPx, h: frontH };
+    return { w: frontW, h: frontH };
+  };
+
+  const renderFaceLayers = (faceEl: HTMLElement, face: CoverFaceId, backdropEl: HTMLElement) => {
+    const { w: facePxW, h: facePxH } = getFacePixelDims(face);
+    const spinePx = Math.max(44, Math.round(spineInches * 64));
+    const flapPx = Math.round(frontW * 0.44);
+
+    if (!clipToBoard) {
+      faceEl.classList.add('is-pasteboard-mode');
+    }
+
+    const artSurfaceEl = el('div', { className: 'qv-face-art-surface' });
+    if (clipToBoard) {
+      if (coverWrapMode === 'full-wrap') {
+        if (face === 'back') artSurfaceEl.style.clipPath = `inset(0px -${spinePx + frontW}px 0px 0px)`;
+        else if (face === 'spine') artSurfaceEl.style.clipPath = `inset(0px -${frontW}px 0px -${frontW}px)`;
+        else if (face === 'front') artSurfaceEl.style.clipPath = `inset(0px 0px 0px -${frontW + spinePx}px)`;
+      } else if (coverWrapMode === 'dust-jacket') {
+        if (face === 'back-flap') artSurfaceEl.style.clipPath = `inset(0px -${frontW * 2 + spinePx + flapPx}px 0px 0px)`;
+        else if (face === 'back') artSurfaceEl.style.clipPath = `inset(0px -${frontW + spinePx + flapPx}px 0px -${flapPx}px)`;
+        else if (face === 'spine') artSurfaceEl.style.clipPath = `inset(0px -${frontW + flapPx}px 0px -${frontW + flapPx}px)`;
+        else if (face === 'front') artSurfaceEl.style.clipPath = `inset(0px -${flapPx}px 0px -${flapPx + frontW + spinePx}px)`;
+        else if (face === 'front-flap') artSurfaceEl.style.clipPath = `inset(0px 0px 0px -${flapPx + frontW * 2 + spinePx}px)`;
+      } else {
+        artSurfaceEl.style.clipPath = 'inset(0px)';
+      }
+    }
+
+    const unclippedOverlayEl = el('div', { className: 'qv-face-unclipped-overlay' });
+    faceEl.append(artSurfaceEl, unclippedOverlayEl);
+
+    // Support dropping both OS files AND Studio rail assets directly at cursor position (even over board edges)
     faceEl.addEventListener('dragover', (e) => {
       if (activeAssetDrag || e.dataTransfer?.types.includes('Files') || e.dataTransfer?.types.includes('application/x-quillvibe-asset')) {
         e.preventDefault();
@@ -2438,8 +2767,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     faceEl.addEventListener('drop', async (e) => {
       faceEl.classList.remove('is-asset-drop-target');
       const rect = faceEl.getBoundingClientRect();
-      const xPct = rect.width > 0 ? clamp(((e.clientX - rect.left) / rect.width) * 100, 8, 92) : 50;
-      const yPct = rect.height > 0 ? clamp(((e.clientY - rect.top) / rect.height) * 100, 8, 92) : 50;
+      const xPct = rect.width > 0 ? clamp(((e.clientX - rect.left) / rect.width) * 100, -40, 140) : 50;
+      const yPct = rect.height > 0 ? clamp(((e.clientY - rect.top) / rect.height) * 100, -40, 140) : 50;
       const file = e.dataTransfer?.files?.[0];
       if (file) {
         e.preventDefault();
@@ -2463,15 +2792,15 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     });
 
     if (showGridOverlay) {
-      faceEl.appendChild(
+      backdropEl.appendChild(
         el('div', { className: 'qv-cover-grid-overlay', style: { backgroundSize: `${gridStepPct}% ${gridStepPct}%` } }),
       );
     }
     if (showBleedGuides) {
-      faceEl.appendChild(el('div', { className: 'qv-cover-bleed-guide', attrs: { 'aria-hidden': 'true' } }));
+      backdropEl.appendChild(el('div', { className: 'qv-cover-bleed-guide', attrs: { 'aria-hidden': 'true' } }));
     }
 
-    // Zero-jump delta drag with Canva board border limits & zero flashing lines
+    // Free Canva-style over-the-board delta drag across [-120%, +220%] with center/edge snap
     const bindCanvaBoardDrag = (
       node: HTMLElement,
       itemKey: string,
@@ -2480,10 +2809,11 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       getFlip: () => [boolean, boolean],
       onSelect: (additive: boolean) => void,
       onCommit: (xPct: number, yPct: number) => void,
+      ghostMirror?: HTMLElement,
     ) => {
       node.ondragstart = (ev) => ev.preventDefault();
       node.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || activeCanvasTool !== 'select') return;
         e.preventDefault();
         e.stopPropagation();
         const additive = e.shiftKey;
@@ -2499,18 +2829,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           return;
         }
 
-        const faceRect = faceEl.getBoundingClientRect();
-        const itemRect = node.getBoundingClientRect();
         const startClientX = e.clientX;
         const startClientY = e.clientY;
-        const initX = parseFloat(node.style.left) || 50;
-        const initY = parseFloat(node.style.top) || 50;
-        const halfWPct = faceRect.width > 0 ? clamp(((itemRect.width / faceRect.width) * 100) / 2, 1, 49) : 8;
-        const halfHPct = faceRect.height > 0 ? clamp(((itemRect.height / faceRect.height) * 100) / 2, 1, 49) : 4;
-        const minX = halfWPct;
-        const maxX = 100 - halfWPct;
-        const minY = halfHPct;
-        const maxY = 100 - halfHPct;
+        const initX = parseFloat(node.style.left) || parseFloat(ghostMirror?.style.left || '') || 50;
+        const initY = parseFloat(node.style.top) || parseFloat(ghostMirror?.style.top || '') || 50;
+        const minX = -120;
+        const maxX = 220;
+        const minY = -120;
+        const maxY = 220;
 
         let lastX = initX;
         let lastY = initY;
@@ -2533,16 +2859,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           let candX = initX + dxPct;
           let candY = initY + dyPct;
           if (snapGridEnabled && !mv.ctrlKey && !mv.metaKey) {
-            // Subtle center magnetic snap + grid without drawing temporary dashed lines
             if (Math.abs(candX - 50) <= 1.4) candX = 50;
+            else if (Math.abs(candX) <= 1.2) candX = 0;
+            else if (Math.abs(candX - 100) <= 1.2) candX = 100;
             else candX = snapValueToGrid(candX, 0.5, true);
+
             if (Math.abs(candY - 50) <= 1.4) candY = 50;
+            else if (Math.abs(candY) <= 1.2) candY = 0;
+            else if (Math.abs(candY - 100) <= 1.2) candY = 100;
             else candY = snapValueToGrid(candY, 0.5, true);
           }
           lastX = Number(clamp(candX, minX, maxX).toFixed(2));
           lastY = Number(clamp(candY, minY, maxY).toFixed(2));
           const [fx, fy] = getFlip();
           applyDragToStyle(node, lastX, lastY, getRot(), fx, fy);
+          if (ghostMirror) {
+            applyDragToStyle(ghostMirror, lastX, lastY, getRot(), false, false);
+          }
         };
 
         const cleanup = (ev?: PointerEvent) => {
@@ -2568,14 +2901,41 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const appendSelectionHandles = (
       node: HTMLElement,
       opts?: {
+        initialX?: number;
+        initialY?: number;
         initialW?: number;
         initialH?: number;
+        initialHIsPx?: boolean;
         initialRot?: number;
         textWidthResize?: boolean;
-        onResize?: (wPct: number, hPct: number, dir: string) => void;
+        onResize?: (wPct: number, hPct: number, dir: string, commit?: boolean) => void;
         onRotate?: (deg: number, commit: boolean) => void;
       },
-    ) => {
+    ): HTMLElement => {
+      const xPct = opts?.initialX ?? (parseFloat(node.style.left) || 50);
+      const yPct = opts?.initialY ?? (parseFloat(node.style.top) || 50);
+      const rot = opts?.initialRot ?? 0;
+
+      const mirrorWrap = el('div', {
+        style: {
+          position: 'absolute',
+          left: `${xPct}%`,
+          top: `${yPct}%`,
+          width: node.style.width || `${opts?.initialW ?? 20}%`,
+          height: opts?.initialHIsPx && opts?.initialH ? `${opts.initialH}px` : node.style.height || `${opts?.initialH ?? 16}%`,
+          transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+          pointerEvents: 'none',
+        },
+      });
+      if (node.classList.contains('bv-cover-graphic-layer') && (!node.style.height || node.style.height === 'auto')) {
+        const nodeRect = node.getBoundingClientRect();
+        if (nodeRect.height > 0 && facePxH > 0) {
+          mirrorWrap.style.height = `${((nodeRect.height / Math.max(0.1, studioZoom)) / facePxH) * 100}%`;
+        } else {
+          mirrorWrap.style.height = `${Math.max(8, (opts?.initialW ?? 26) * 0.72)}%`;
+        }
+      }
+
       const box = el('div', { className: 'qv-cover-sel-box' });
       const dirs = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
       for (const dir of dirs) {
@@ -2595,6 +2955,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                     const faceRect = faceEl.getBoundingClientRect();
                     const bw = opts.initialW ?? 30;
                     const bh = opts.initialH ?? 20;
+                    let lastW = bw;
+                    let lastH = bh;
                     const target = e.currentTarget as HTMLElement;
                     target.setPointerCapture?.(e.pointerId);
                     const onMove = (mv: PointerEvent) => {
@@ -2604,16 +2966,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                       const dyPct = (((mv.clientY - startY) / faceRect.height) * 100) * symMul;
                       const signX = dir.includes('w') ? -1 : dir === 'n' || dir === 's' ? 0 : 1;
                       const signY = dir.includes('n') ? -1 : dir === 'e' || dir === 'w' ? 0 : 1;
-                      const nw = clamp(bw + dxPct * signX, 6, 98);
-                      let nh = clamp(bh + dyPct * signY, 2, 98);
+                      const nw = clamp(bw + dxPct * signX, 2, 260);
+                      let nh = clamp(bh + dyPct * signY, 1, 260);
                       if (!mv.shiftKey && signX !== 0 && signY !== 0 && bh > 0 && !opts.textWidthResize) {
-                        nh = clamp(bh * (nw / Math.max(1, bw)), 2, 98);
+                        nh = clamp(bh * (nw / Math.max(1, bw)), 1, 260);
                       }
-                      opts.onResize?.(Number(nw.toFixed(1)), Number(nh.toFixed(1)), dir);
+                      lastW = Number(nw.toFixed(1));
+                      lastH = Number(nh.toFixed(1));
+                      mirrorWrap.style.width = `${lastW}%`;
+                      if (!opts.initialHIsPx && !opts.textWidthResize) {
+                        mirrorWrap.style.height = `${lastH}%`;
+                      }
+                      opts.onResize?.(lastW, lastH, dir, false);
                     };
                     const onUp = () => {
                       window.removeEventListener('pointermove', onMove);
                       window.removeEventListener('pointerup', onUp);
+                      opts.onResize?.(lastW, lastH, dir, true);
                       renderCoverStudio(container, actions);
                     };
                     window.addEventListener('pointermove', onMove);
@@ -2633,7 +3002,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             pointerdown: (e) => {
               e.preventDefault();
               e.stopPropagation();
-              const nodeRect = node.getBoundingClientRect();
+              const nodeRect = mirrorWrap.getBoundingClientRect();
               const cx = nodeRect.left + nodeRect.width / 2;
               const cy = nodeRect.top + nodeRect.height / 2;
               const startDeg = opts.initialRot ?? 0;
@@ -2651,6 +3020,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                 tip.textContent = `${lastDeg}°`;
                 tip.style.left = `${Math.round(mv.clientX + 12)}px`;
                 tip.style.top = `${Math.round(mv.clientY - 10)}px`;
+                mirrorWrap.style.transform = `translate(-50%, -50%) rotate(${lastDeg}deg)`;
                 opts.onRotate?.(lastDeg, false);
               };
               const onUp = () => {
@@ -2666,7 +3036,56 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         });
         box.append(stem, knob);
       }
-      node.appendChild(box);
+      mirrorWrap.appendChild(box);
+      unclippedOverlayEl.appendChild(mirrorWrap);
+      return mirrorWrap;
+    };
+
+    const attachOverhangProxy = (
+      itemKey: string,
+      leftPct: number,
+      topPct: number,
+      widthPct: number,
+      heightPct: number,
+      rotDeg: number,
+      isLocked: boolean | undefined,
+      onSelect: (additive: boolean) => void,
+      onCommit: (nx: number, ny: number) => void,
+      menuFn: () => ContextMenuGroup[],
+      mirrorTarget: HTMLElement,
+      selGhost?: HTMLElement,
+    ) => {
+      const halfW = widthPct / 2;
+      const halfH = heightPct / 2;
+      const extendsOutside =
+        leftPct - halfW < 0 ||
+        leftPct + halfW > 100 ||
+        topPct - halfH < 0 ||
+        topPct + halfH > 100;
+      if (!clipToBoard || !extendsOutside) return;
+      const proxy = el('div', {
+        className: 'qv-overhang-hit-proxy',
+        attrs: { 'data-layer-key': itemKey },
+        style: {
+          left: `${leftPct}%`,
+          top: `${topPct}%`,
+          width: `${widthPct}%`,
+          height: `${heightPct}%`,
+          transform: `translate(-50%, -50%) rotate(${rotDeg}deg)`,
+        },
+      });
+      bindCanvaBoardDrag(
+        proxy,
+        itemKey,
+        isLocked,
+        () => rotDeg,
+        () => [false, false],
+        onSelect,
+        onCommit,
+        selGhost ?? mirrorTarget,
+      );
+      attachContextMenu(proxy, menuFn);
+      unclippedOverlayEl.appendChild(proxy);
     };
 
     const buildVectorShapeGraphic = (s: CoverShapeLayer): SVGSVGElement => {
@@ -2679,9 +3098,17 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       const sw = String(Math.max(0, s.strokeWidth));
       const dashArr = s.strokeDash === 'dashed' ? '6 4' : s.strokeDash === 'dotted' ? '2 3' : '';
 
-      if (s.shape === 'arch') {
+      if (s.shape === 'arch' || s.shape === 'shield' || s.shape === 'wave' || s.shape === 'crescent') {
+        let d = 'M 4,96 L 4,44 A 46,40 0 0 1 96,44 L 96,96 Z';
+        if (s.shape === 'shield') {
+          d = 'M 6,4 L 94,4 L 94,48 C 94,74 72,88 50,96 C 28,88 6,74 6,48 Z';
+        } else if (s.shape === 'wave') {
+          d = 'M 0,100 L 0,44 C 24,10 38,68 50,44 C 66,14 78,74 100,44 L 100,100 Z';
+        } else if (s.shape === 'crescent') {
+          d = 'M 62,6 A 44,44 0 1 0 82,82 A 34,34 0 1 1 62,6 Z';
+        }
         const path = svgEl('path', {
-          d: 'M 4,96 L 4,44 A 46,40 0 0 1 96,44 L 96,96 Z',
+          d,
           fill,
           stroke,
           'stroke-width': sw,
@@ -2698,18 +3125,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       else if (s.shape === 'octagon') points = '30,4 70,4 96,30 96,70 70,96 30,96 4,70 4,30';
       else if (s.shape === 'plaque') points = '14,4 86,4 96,14 96,86 86,96 14,96 4,86 4,14';
       else if (s.shape === 'ribbon') points = '4,6 96,6 84,50 96,94 4,94 16,50';
-      else if (s.shape === 'star') {
+      else if (s.shape === 'parallelogram') points = '22,6 96,6 78,94 4,94';
+      else if (s.shape === 'cross') points = '34,4 66,4 66,34 96,34 96,66 66,66 66,96 34,96 34,66 4,66 4,34 34,34';
+      else if (s.shape === 'star' || s.shape === 'burst') {
         const pts: string[] = [];
-        for (let i = 0; i < 10; i++) {
-          const ang = (i * Math.PI * 2) / 10 - Math.PI / 2;
-          const r = i % 2 === 0 ? 46 : 20;
+        const spikes = s.shape === 'burst' ? Math.max(8, Math.min(24, s.starPoints ?? 12)) : Math.max(3, Math.min(16, s.starPoints ?? 5));
+        const innerR = s.shape === 'burst' ? (s.starInnerRatio ?? 0.68) * 46 : (s.starInnerRatio ?? 0.42) * 46;
+        for (let i = 0; i < spikes * 2; i++) {
+          const ang = (i * Math.PI) / spikes - Math.PI / 2;
+          const r = i % 2 === 0 ? 46 : innerR;
           pts.push(`${(50 + Math.cos(ang) * r).toFixed(1)},${(50 + Math.sin(ang) * r).toFixed(1)}`);
         }
         points = pts.join(' ');
       } else if (s.shape === 'polygon') {
         const pts: string[] = [];
-        for (let i = 0; i < 6; i++) {
-          const ang = (i * Math.PI * 2) / 6 - Math.PI / 2;
+        const sides = Math.max(3, Math.min(16, s.polygonSides ?? 6));
+        for (let i = 0; i < sides; i++) {
+          const ang = (i * Math.PI * 2) / sides - Math.PI / 2;
           pts.push(`${(50 + Math.cos(ang) * 46).toFixed(1)},${(50 + Math.sin(ang) * 46).toFixed(1)}`);
         }
         points = pts.join(' ');
@@ -2737,12 +3169,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         s.shape === 'triangle' ||
         s.shape === 'arrow' ||
         s.shape === 'star' ||
+        s.shape === 'burst' ||
         s.shape === 'polygon' ||
         s.shape === 'diamond' ||
         s.shape === 'octagon' ||
         s.shape === 'arch' ||
         s.shape === 'plaque' ||
-        s.shape === 'ribbon';
+        s.shape === 'ribbon' ||
+        s.shape === 'wave' ||
+        s.shape === 'crescent' ||
+        s.shape === 'shield' ||
+        s.shape === 'cross' ||
+        s.shape === 'parallelogram';
       const borderStyle = s.strokeDash === 'dashed' ? 'dashed' : s.strokeDash === 'dotted' ? 'dotted' : 'solid';
       const shapeNode = el('div', {
         className: `bv-cover-drag-item qv-cover-shape${isSelected ? ' is-selected' : ''}`,
@@ -2776,8 +3214,11 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       if (isPolyVector) {
         shapeNode.appendChild(buildVectorShapeGraphic(s));
       }
+      let selMirror: HTMLElement | undefined;
       if (isSelected) {
-        appendSelectionHandles(shapeNode, {
+        selMirror = appendSelectionHandles(shapeNode, {
+          initialX: s.xPct,
+          initialY: s.yPct,
           initialW: s.widthPct,
           initialH: s.heightPct,
           initialRot: s.rotationDeg,
@@ -2798,24 +3239,19 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           },
         });
       }
-      bindCanvaBoardDrag(
-        shapeNode,
-        k,
-        s.locked,
-        () => s.rotationDeg,
-        () => [Boolean(s.flipX), Boolean(s.flipY)],
-        (additive) => {
-          setSingleSelection(cover, 'shape', s.id, additive);
-          activeInspectorTab = 'properties';
-        },
-        (nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            shapeLayers: (c.shapeLayers ?? []).map((item) => (item.id === s.id ? { ...item, xPct: nx, yPct: ny } : item)),
-          })),
-      );
+      const onSelectShape = (additive: boolean) => {
+        setSingleSelection(cover, 'shape', s.id, additive);
+        activeInspectorTab = 'properties';
+      };
+      const onCommitShape = (nx: number, ny: number) =>
+        mutateCover(actions, (c) => ({
+          ...c,
+          shapeLayers: (c.shapeLayers ?? []).map((item) => (item.id === s.id ? { ...item, xPct: nx, yPct: ny } : item)),
+        }));
+      bindCanvaBoardDrag(shapeNode, k, s.locked, () => s.rotationDeg, () => [Boolean(s.flipX), Boolean(s.flipY)], onSelectShape, onCommitShape, selMirror);
       attachContextMenu(shapeNode, () => buildUniversalSelectionMenu('shape', s.id));
-      faceEl.appendChild(shapeNode);
+      attachOverhangProxy(k, s.xPct, s.yPct, s.widthPct, s.heightPct, s.rotationDeg, s.locked, onSelectShape, onCommitShape, () => buildUniversalSelectionMenu('shape', s.id), shapeNode, selMirror);
+      artSurfaceEl.appendChild(shapeNode);
     }
 
     // Graphic / Ornament / Upload Layers
@@ -2851,13 +3287,16 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           style: { width: '100%', height: 'auto', display: 'block', pointerEvents: 'none' },
         }),
       );
+      let selMirror: HTMLElement | undefined;
       if (isSelected) {
-        appendSelectionHandles(gNode, {
+        selMirror = appendSelectionHandles(gNode, {
+          initialX: gLayer.xPct,
+          initialY: gLayer.yPct,
           initialW: gLayer.widthPct,
           initialH: gLayer.widthPct,
           initialRot: gLayer.rotationDeg,
           onResize: (nw) => {
-            const clamped = clamp(nw, 6, 96);
+            const clamped = clamp(nw, 2, 260);
             gNode.style.width = `${clamped}%`;
             mutateCover(actions, (c) => ({
               ...c,
@@ -2873,27 +3312,22 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           },
         });
       }
-      bindCanvaBoardDrag(
-        gNode,
-        k,
-        gLayer.locked,
-        () => gLayer.rotationDeg,
-        () => [Boolean(gLayer.flipX), Boolean(gLayer.flipY)],
-        (additive) => {
-          setSingleSelection(cover, 'graphic', gLayer.id, additive);
-          activeInspectorTab = 'properties';
-        },
-        (nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            graphicLayers: (c.graphicLayers ?? []).map((item) => (item.id === gLayer.id ? { ...item, xPct: nx, yPct: ny } : item)),
-          })),
-      );
+      const onSelectGraphic = (additive: boolean) => {
+        setSingleSelection(cover, 'graphic', gLayer.id, additive);
+        activeInspectorTab = 'properties';
+      };
+      const onCommitGraphic = (nx: number, ny: number) =>
+        mutateCover(actions, (c) => ({
+          ...c,
+          graphicLayers: (c.graphicLayers ?? []).map((item) => (item.id === gLayer.id ? { ...item, xPct: nx, yPct: ny } : item)),
+        }));
+      bindCanvaBoardDrag(gNode, k, gLayer.locked, () => gLayer.rotationDeg, () => [Boolean(gLayer.flipX), Boolean(gLayer.flipY)], onSelectGraphic, onCommitGraphic, selMirror);
       attachContextMenu(gNode, () => buildUniversalSelectionMenu('graphic', gLayer.id));
-      faceEl.appendChild(gNode);
+      attachOverhangProxy(k, gLayer.xPct, gLayer.yPct, gLayer.widthPct, Math.max(12, gLayer.widthPct * 0.72), gLayer.rotationDeg, gLayer.locked, onSelectGraphic, onCommitGraphic, () => buildUniversalSelectionMenu('graphic', gLayer.id), gNode, selMirror);
+      artSurfaceEl.appendChild(gNode);
     }
 
-    // Custom Typography Layers (explicit box widthPct prevents wrapping near edges!)
+    // Custom Typography Layers
     for (const tl of [...textLayers]
       .filter((item) => item.face === face && item.visible !== false)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))) {
@@ -2932,7 +3366,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             e.stopPropagation();
             setSingleSelection(cover, 'text', tl.id, false);
             startInlineTextEdit(
-              faceEl,
+              artSurfaceEl,
               tl.text,
               tl.xPct,
               tl.yPct,
@@ -2950,22 +3384,25 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           },
         },
       });
+      let selMirror: HTMLElement | undefined;
       if (isSelected) {
-        appendSelectionHandles(tNode, {
+        selMirror = appendSelectionHandles(tNode, {
+          initialX: tl.xPct,
+          initialY: tl.yPct,
           initialW: boxW,
-          initialH: tl.fontSize * 2,
+          initialH: Math.max(6, (tl.fontSize * 1.8 / facePxH) * 100),
           initialRot: tl.rotationDeg,
           textWidthResize: true,
           onResize: (nw, _nh, dir) => {
             if (dir === 'e' || dir === 'w') {
-              const clampedW = clamp(nw, 14, 96);
+              const clampedW = clamp(nw, 10, 200);
               tNode.style.width = `${clampedW}%`;
               mutateCover(actions, (c) => ({
                 ...c,
                 textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, widthPct: clampedW } : item)),
               }), false, false);
             } else {
-              const nextFont = clamp(Math.round((nw / Math.max(10, boxW)) * tl.fontSize), 8, 72);
+              const nextFont = clamp(Math.round((nw / Math.max(10, boxW)) * tl.fontSize), 8, 96);
               tNode.style.fontSize = `${nextFont}px`;
               mutateCover(actions, (c) => ({
                 ...c,
@@ -2982,27 +3419,22 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           },
         });
       }
-      bindCanvaBoardDrag(
-        tNode,
-        k,
-        tl.locked,
-        () => tl.rotationDeg,
-        () => [false, false],
-        (additive) => {
-          setSingleSelection(cover, 'text', tl.id, additive);
-          activeInspectorTab = 'properties';
-        },
-        (nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, xPct: nx, yPct: ny } : item)),
-          })),
-      );
+      const onSelectText = (additive: boolean) => {
+        setSingleSelection(cover, 'text', tl.id, additive);
+        activeInspectorTab = 'properties';
+      };
+      const onCommitText = (nx: number, ny: number) =>
+        mutateCover(actions, (c) => ({
+          ...c,
+          textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, xPct: nx, yPct: ny } : item)),
+        }));
+      bindCanvaBoardDrag(tNode, k, tl.locked, () => tl.rotationDeg, () => [false, false], onSelectText, onCommitText, selMirror);
       attachContextMenu(tNode, () => buildUniversalSelectionMenu('text', tl.id));
-      faceEl.appendChild(tNode);
+      attachOverhangProxy(k, tl.xPct, tl.yPct, boxW, 10, tl.rotationDeg, tl.locked, onSelectText, onCommitText, () => buildUniversalSelectionMenu('text', tl.id), tNode, selMirror);
+      artSurfaceEl.appendChild(tNode);
     }
 
-    // Customizable Freely-Movable Scanner Code on its designated face
+    // Customizable Freely-Movable Scanner Code
     const bc = cover.barcode;
     if (bc && bc.visible && cover.showBarcodeBox !== false && bc.face === face) {
       const k = 'barcode:main';
@@ -3030,14 +3462,17 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' },
         }),
       );
+      let selMirror: HTMLElement | undefined;
       if (isSelected) {
-        appendSelectionHandles(bcNode, {
+        selMirror = appendSelectionHandles(bcNode, {
+          initialX: bc.xPct,
+          initialY: bc.yPct,
           initialW: bc.widthPct,
           initialH: bc.heightPct,
           initialRot: bc.rotationDeg,
           onResize: (nw, nh) => {
-            const cw = clamp(nw, 10, 88);
-            const ch = clamp(nh, 5, 45);
+            const cw = clamp(nw, 8, 120);
+            const ch = clamp(nh, 4, 80);
             bcNode.style.width = `${cw}%`;
             bcNode.style.height = `${ch}%`;
             mutateCover(actions, (c) => ({
@@ -3054,132 +3489,462 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           },
         });
       }
-      bindCanvaBoardDrag(
-        bcNode,
-        k,
-        bc.locked,
-        () => bc.rotationDeg || 0,
-        () => [false, false],
-        (additive) => {
-          setSingleSelection(cover, 'barcode', 'main', additive);
-          activeInspectorTab = 'properties';
-        },
-        (nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            barcode: { ...(c.barcode ?? bc), xPct: nx, yPct: ny },
-          })),
-      );
+      const onSelectBc = (additive: boolean) => {
+        setSingleSelection(cover, 'barcode', 'main', additive);
+        activeInspectorTab = 'properties';
+      };
+      const onCommitBc = (nx: number, ny: number) =>
+        mutateCover(actions, (c) => ({
+          ...c,
+          barcode: { ...(c.barcode ?? bc), xPct: nx, yPct: ny },
+        }));
+      bindCanvaBoardDrag(bcNode, k, bc.locked, () => bc.rotationDeg || 0, () => [false, false], onSelectBc, onCommitBc, selMirror);
       attachContextMenu(bcNode, () => buildUniversalSelectionMenu('barcode', 'main'));
-      faceEl.appendChild(bcNode);
+      attachOverhangProxy(k, bc.xPct, bc.yPct, bc.widthPct, bc.heightPct, bc.rotationDeg || 0, bc.locked, onSelectBc, onCommitBc, () => buildUniversalSelectionMenu('barcode', 'main'), bcNode, selMirror);
+      artSurfaceEl.appendChild(bcNode);
     }
 
-    // Vector Path / Freehand Layers
+    // Vector Path / Bézier Layers (Isotropic SVG + Select Drag + Transform Handles + Gradients + Markers)
     const facePaths = [...pathLayers]
       .filter((p) => p.face === face && p.visible !== false && p.points.length >= 2)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
 
-    if (drawBrushMode === 'off') {
-      for (const pl of facePaths) {
-        const layerSvg = svgEl('svg', {
-          className: 'qv-cover-path-overlay',
-          viewBox: '0 0 100 100',
-          preserveAspectRatio: 'none',
-        });
-        layerSvg.style.position = 'absolute';
-        layerSvg.style.inset = '0';
-        layerSvg.style.width = '100%';
-        layerSvg.style.height = '100%';
-        layerSvg.style.zIndex = String(10 + (pl.zIndex ?? 20));
-        layerSvg.style.pointerEvents = 'none';
-        const d =
-          pl.points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.xPct.toFixed(2)} ${pt.yPct.toFixed(2)}`).join(' ') +
-          (pl.closed ? ' Z' : '');
-        const isSel = activeSelectionKind === 'path' && activeLayerId === pl.id;
-        const pNode = svgEl('path', {
-          d,
-          fill: pl.fillColor && pl.fillColor !== 'transparent' ? pl.fillColor : 'none',
-          stroke: pl.strokeColor,
-          'stroke-width': String(Math.max(0.4, pl.strokeWidth * 0.35)),
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          opacity: String(pl.opacity),
-          'vector-effect': 'non-scaling-stroke',
-        });
-        if (pl.blendMode && pl.blendMode !== 'normal') pNode.style.mixBlendMode = pl.blendMode;
-        pNode.style.pointerEvents = 'stroke';
-        pNode.style.cursor = 'pointer';
-        if (isSel) pNode.setAttribute('filter', 'drop-shadow(0 0 2px #3b82f6)');
-        pNode.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          setSingleSelection(cover, 'path', pl.id, false);
-          activeInspectorTab = 'properties';
-          renderCoverStudio(container, actions);
-        });
-        layerSvg.appendChild(pNode);
-        faceEl.appendChild(layerSvg);
+    for (const pl of facePaths) {
+      const k = `path:${pl.id}`;
+      const isSelected = selectedLayerKeys.has(k) || (activeSelectionKind === 'path' && activeLayerId === pl.id);
+      const bounds = computePathBounds(pl);
+      const layerSvg = svgEl('svg', {
+        className: 'qv-cover-path-overlay',
+        viewBox: `0 0 ${facePxW} ${facePxH}`,
+        'data-path-id': pl.id,
+        'data-layer-key': k,
+      });
+      layerSvg.style.position = 'absolute';
+      layerSvg.style.inset = '0';
+      layerSvg.style.width = '100%';
+      layerSvg.style.height = '100%';
+      layerSvg.style.overflow = 'visible';
+      layerSvg.style.zIndex = String(10 + (pl.zIndex ?? 20));
+      layerSvg.style.pointerEvents = 'none';
+
+      const d = buildSvgPathD(pl.points, pl.closed, pl.subpaths, facePxW, facePxH, 0, 0);
+      const defsEl = svgEl('defs');
+      let fillAttr = pl.fillColor && pl.fillColor !== 'transparent' ? pl.fillColor : 'none';
+      if (fillAttr !== 'none' && pl.gradientEndColor && pl.gradientMode && pl.gradientMode !== 'solid') {
+        const gid = `qv-pgrad-${pl.id}`;
+        const gradEl =
+          pl.gradientMode === 'radial'
+            ? svgEl('radialGradient', { id: gid, cx: '50%', cy: '50%', r: '60%' })
+            : svgEl('linearGradient', { id: gid, x1: '0%', y1: '0%', x2: '100%', y2: '100%' });
+        gradEl.append(
+          svgEl('stop', { offset: '0%', 'stop-color': pl.fillColor }),
+          svgEl('stop', { offset: '100%', 'stop-color': pl.gradientEndColor }),
+        );
+        defsEl.appendChild(gradEl);
+        fillAttr = `url(#${gid})`;
       }
+
+      const addMarkerDef = (pos: 'start' | 'end', kind?: CoverPathLayer['startMarker']): string | undefined => {
+        if (!kind || kind === 'none') return undefined;
+        const mid = `qv-mk-${pos}-${pl.id}`;
+        const mk = svgEl('marker', {
+          id: mid,
+          viewBox: '0 0 10 10',
+          refX: kind === 'arrow' ? '8' : '5',
+          refY: '5',
+          markerWidth: '5',
+          markerHeight: '5',
+          orient: 'auto-start-reverse',
+        });
+        const col = pl.strokeColor || '#c7a97b';
+        if (kind === 'arrow') mk.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: col }));
+        else if (kind === 'circle') mk.appendChild(svgEl('circle', { cx: '5', cy: '5', r: '4', fill: col }));
+        else if (kind === 'diamond') mk.appendChild(svgEl('polygon', { points: '5,1 9,5 5,9 1,5', fill: col }));
+        else mk.appendChild(svgEl('line', { x1: '5', y1: '1', x2: '5', y2: '9', stroke: col, 'stroke-width': '2' }));
+        defsEl.appendChild(mk);
+        return `url(#${mid})`;
+      };
+      const startMk = !pl.closed ? addMarkerDef('start', pl.startMarker) : undefined;
+      const endMk = !pl.closed ? addMarkerDef('end', pl.endMarker) : undefined;
+      if (defsEl.childNodes.length > 0) layerSvg.appendChild(defsEl);
+
+      const dashMap: Record<string, string> = {
+        dashed: '8 6',
+        dotted: '2 4',
+        'dash-dot': '9 4 2 4',
+        'long-dash': '16 6',
+      };
+      const cxPx = ((bounds.cx / 100) * facePxW).toFixed(1);
+      const cyPx = ((bounds.cy / 100) * facePxH).toFixed(1);
+      const hasTf = Boolean(pl.rotationDeg) || Boolean(pl.flipX) || Boolean(pl.flipY);
+      const pathEl = svgEl('path', {
+        d,
+        fill: fillAttr,
+        'fill-rule': pl.fillRule === 'evenodd' ? 'evenodd' : 'nonzero',
+        stroke: pl.strokeWidth > 0 && pl.strokeColor !== 'transparent' ? pl.strokeColor : 'none',
+        'stroke-width': String(Math.max(0, pl.strokeWidth)),
+        'stroke-linecap': pl.strokeCap ?? 'round',
+        'stroke-linejoin': pl.strokeJoin ?? 'round',
+        ...(pl.strokeDash && dashMap[pl.strokeDash] ? { 'stroke-dasharray': dashMap[pl.strokeDash] } : {}),
+        ...(startMk ? { 'marker-start': startMk } : {}),
+        ...(endMk ? { 'marker-end': endMk } : {}),
+        ...(hasTf
+          ? { transform: `translate(${cxPx}, ${cyPx}) rotate(${pl.rotationDeg || 0}) scale(${pl.flipX ? -1 : 1}, ${pl.flipY ? -1 : 1}) translate(-${cxPx}, -${cyPx})` }
+          : {}),
+        opacity: String(pl.opacity),
+      });
+      if (pl.blendMode && pl.blendMode !== 'normal') pathEl.style.mixBlendMode = pl.blendMode;
+      if (pl.shadowBlur) pathEl.style.filter = `drop-shadow(0 3px ${pl.shadowBlur}px ${pl.shadowColor || 'rgba(0,0,0,0.5)'})`;
+
+      const drawToolsActive = activeCanvasTool !== 'select' && activeTargetFace() === face;
+      pathEl.style.pointerEvents = drawToolsActive ? 'none' : fillAttr !== 'none' ? 'visiblePainted' : 'stroke';
+      pathEl.style.cursor = drawToolsActive ? 'default' : 'grab';
+
+      const pathHitProxy = el('div', {
+        className: `qv-path-drag-proxy${isSelected ? ' is-selected' : ''}`,
+        attrs: { 'data-path-id': pl.id, 'data-layer-key': k },
+        style: {
+          position: 'absolute',
+          left: `${bounds.cx}%`,
+          top: `${bounds.cy}%`,
+          width: `${Math.max(2, bounds.width)}%`,
+          height: `${Math.max(2, bounds.height)}%`,
+          transform: `translate(-50%, -50%) rotate(${pl.rotationDeg || 0}deg)`,
+          pointerEvents: 'none',
+        },
+      });
+      artSurfaceEl.appendChild(pathHitProxy);
+
+      let selMirror: HTMLElement | undefined;
+      if (isSelected && activeCanvasTool === 'select') {
+        selMirror = appendSelectionHandles(pathHitProxy, {
+          initialX: bounds.cx,
+          initialY: bounds.cy,
+          initialW: Math.max(2, bounds.width),
+          initialH: Math.max(2, bounds.height),
+          initialRot: pl.rotationDeg ?? 0,
+          onResize: (nw, nh, dir, commit) => {
+            const anchorLeft = dir.includes('w') ? bounds.left + bounds.width - nw : bounds.left;
+            const anchorTop = dir.includes('n') ? bounds.top + bounds.height - nh : bounds.top;
+            const scaled = scalePathLayerToBounds(pl, anchorLeft, anchorTop, nw, nh);
+            pathEl.setAttribute('d', buildSvgPathD(scaled.points, scaled.closed, scaled.subpaths, facePxW, facePxH, 0, 0));
+            if (commit) {
+              mutateCover(actions, (c) => ({
+                ...c,
+                pathLayers: (c.pathLayers ?? []).map((item) => (item.id === pl.id ? scaled : item)),
+              }));
+            }
+          },
+          onRotate: (deg, commit) => {
+            pathEl.setAttribute('transform', `translate(${cxPx}, ${cyPx}) rotate(${deg}) translate(-${cxPx}, -${cyPx})`);
+            mutateCover(actions, (c) => ({
+              ...c,
+              pathLayers: (c.pathLayers ?? []).map((item) => (item.id === pl.id ? { ...item, rotationDeg: deg } : item)),
+            }), commit, commit);
+          },
+        });
+      }
+
+      if (!drawToolsActive) {
+        pathEl.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 || activeCanvasTool !== 'select') return;
+          e.preventDefault();
+          e.stopPropagation();
+          setSingleSelection(cover, 'path', pl.id, e.shiftKey);
+          activeInspectorTab = 'properties';
+          if (pl.locked) {
+            renderCoverStudio(container, actions);
+            return;
+          }
+          const sx = e.clientX;
+          const sy = e.clientY;
+          let moved = false;
+          let lastDx = 0;
+          let lastDy = 0;
+          const onMove = (mv: PointerEvent) => {
+            const rect = faceEl.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            if (!moved && Math.hypot(mv.clientX - sx, mv.clientY - sy) < 2) return;
+            moved = true;
+            lastDx = ((mv.clientX - sx) / rect.width) * 100;
+            lastDy = ((mv.clientY - sy) / rect.height) * 100;
+            const pxX = (lastDx / 100) * facePxW;
+            const pxY = (lastDy / 100) * facePxH;
+            layerSvg.style.transform = `translate(${pxX.toFixed(1)}px, ${pxY.toFixed(1)}px)`;
+            if (selMirror) applyDragToStyle(selMirror, bounds.cx + lastDx, bounds.cy + lastDy, pl.rotationDeg ?? 0, false, false);
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            if (!moved) {
+              renderCoverStudio(container, actions);
+              return;
+            }
+            mutateCover(actions, (c) => ({
+              ...c,
+              pathLayers: (c.pathLayers ?? []).map((item) => (item.id === pl.id ? translatePathLayer(item, lastDx, lastDy) : item)),
+            }));
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+        attachContextMenu(pathEl as unknown as HTMLElement, () => buildUniversalSelectionMenu('path', pl.id));
+      }
+
+      layerSvg.appendChild(pathEl);
+      artSurfaceEl.appendChild(layerSvg);
     }
 
-    if (isDesktopProCover && drawBrushMode !== 'off' && activeTargetFace() === face) {
-      const pathOverlaySvg = svgEl('svg', { className: 'qv-cover-path-overlay', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
-      pathOverlaySvg.style.position = 'absolute';
-      pathOverlaySvg.style.inset = '0';
-      pathOverlaySvg.style.width = '100%';
-      pathOverlaySvg.style.height = '100%';
-      pathOverlaySvg.style.zIndex = '500';
-      pathOverlaySvg.style.pointerEvents = 'auto';
-      pathOverlaySvg.style.cursor = 'crosshair';
-      const toPct = (ev: PointerEvent): CoverPathPoint => {
-        const rect = pathOverlaySvg.getBoundingClientRect();
-        return {
-          xPct: clamp(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100, 0, 100),
-          yPct: clamp(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100, 0, 100),
-        };
+    // Illustrator Interactive Vector Canvas Overlay (Unclipped across pasteboard!)
+    const interactiveToolOnFace =
+      activeTargetFace() === face &&
+      activeCanvasTool !== 'select' &&
+      activeCanvasTool !== 'hand';
+
+    if (interactiveToolOnFace) {
+      const toolSvg = svgEl('svg', {
+        className: 'qv-cover-tool-overlay',
+        viewBox: `0 0 ${facePxW} ${facePxH}`,
+      });
+      toolSvg.style.position = 'absolute';
+      toolSvg.style.inset = '0';
+      toolSvg.style.width = '100%';
+      toolSvg.style.height = '100%';
+      toolSvg.style.overflow = 'visible';
+      toolSvg.style.zIndex = '540';
+      toolSvg.style.pointerEvents = 'auto';
+      toolSvg.style.cursor = activeCanvasTool === 'direct' ? 'default' : 'crosshair';
+
+      const appendPasteboardHitRect = () => {
+        if (activeCanvasTool !== 'direct' && activeCanvasTool !== 'scissors') {
+          toolSvg.appendChild(
+            svgEl('rect', {
+              x: -2400,
+              y: -2400,
+              width: 5400,
+              height: 5400,
+              fill: 'transparent',
+            }),
+          );
+        }
       };
-      if (drawBrushMode === 'pen') {
-        pathOverlaySvg.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          pendingPenPoints.push(toPct(e));
-          renderCoverStudio(container, actions);
+      appendPasteboardHitRect();
+
+      const pctToPx = (xPct: number, yPct: number) => ({
+        x: (xPct / 100) * facePxW,
+        y: (yPct / 100) * facePxH,
+      });
+
+      const evToPct = (ev: PointerEvent, snapFrom?: { xPct: number; yPct: number }): { xPct: number; yPct: number } => {
+        const rect = faceEl.getBoundingClientRect();
+        let xPct = clamp(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100, -120, 220);
+        let yPct = clamp(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100, -120, 220);
+        if (ev.shiftKey && snapFrom) {
+          const dx = xPct - snapFrom.xPct;
+          const dy = yPct - snapFrom.yPct;
+          const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          const dist = Math.hypot(dx, dy);
+          xPct = snapFrom.xPct + Math.cos(ang) * dist;
+          yPct = snapFrom.yPct + Math.sin(ang) * dist;
+        }
+        return { xPct: Number(xPct.toFixed(2)), yPct: Number(yPct.toFixed(2)) };
+      };
+
+      const renderLivePenPreview = (cursorPt?: { xPct: number; yPct: number }, activeHandlePt?: { xPct: number; yPct: number }) => {
+        clearNode(toolSvg);
+        appendPasteboardHitRect();
+        const ptsForPreview =
+          activeCanvasTool === 'curvature'
+            ? autoSmoothCatmullRom(
+                cursorPt ? [...pendingPenPoints, { ...cursorPt, pointType: 'smooth' }] : pendingPenPoints,
+                false,
+                0.28,
+              )
+            : cursorPt && pendingPenPoints.length > 0
+              ? [...pendingPenPoints, { xPct: cursorPt.xPct, yPct: cursorPt.yPct }]
+              : pendingPenPoints;
+
+        if (ptsForPreview.length >= 2) {
+          toolSvg.appendChild(
+            svgEl('path', {
+              d: buildSvgPathD(ptsForPreview, false, undefined, facePxW, facePxH, 0, 0),
+              fill: 'none',
+              stroke: drawStrokeColor || '#c7a97b',
+              'stroke-width': String(Math.max(1.5, drawStrokeWidth)),
+              'stroke-linecap': 'round',
+              'stroke-linejoin': 'round',
+              ...(cursorPt ? { 'stroke-dasharray': '5 3' } : {}),
+            }),
+          );
+        }
+        pendingPenPoints.forEach((pt, idx) => {
+          const pPx = pctToPx(pt.xPct, pt.yPct);
+          const outH = getOutHandle(pt);
+          const inH = getInHandle(pt);
+          if (Math.hypot(outH.xPct - pt.xPct, outH.yPct - pt.yPct) > 0.1) {
+            const oPx = pctToPx(outH.xPct, outH.yPct);
+            toolSvg.append(
+              svgEl('line', { x1: pPx.x, y1: pPx.y, x2: oPx.x, y2: oPx.y, stroke: '#3b82f6', 'stroke-width': 1 }),
+              svgEl('circle', { cx: oPx.x, cy: oPx.y, r: 3.5, fill: '#3b82f6', stroke: '#ffffff', 'stroke-width': 1 }),
+            );
+          }
+          if (Math.hypot(inH.xPct - pt.xPct, inH.yPct - pt.yPct) > 0.1) {
+            const iPx = pctToPx(inH.xPct, inH.yPct);
+            toolSvg.append(
+              svgEl('line', { x1: pPx.x, y1: pPx.y, x2: iPx.x, y2: iPx.y, stroke: '#3b82f6', 'stroke-width': 1 }),
+              svgEl('circle', { cx: iPx.x, cy: iPx.y, r: 3.5, fill: '#3b82f6', stroke: '#ffffff', 'stroke-width': 1 }),
+            );
+          }
+          if (idx === 0 && pendingPenPoints.length >= 3) {
+            toolSvg.appendChild(svgEl('circle', { cx: pPx.x, cy: pPx.y, r: 6.5, fill: 'rgba(199,169,123,0.22)', stroke: '#c7a97b', 'stroke-width': 1.2 }));
+          }
+          toolSvg.appendChild(
+            svgEl('rect', {
+              x: pPx.x - 4,
+              y: pPx.y - 4,
+              width: 8,
+              height: 8,
+              fill: idx === pendingPenPoints.length - 1 ? '#c7a97b' : '#ffffff',
+              stroke: '#0b0d12',
+              'stroke-width': 1.2,
+            }),
+          );
         });
-      } else if (drawBrushMode === 'freehand') {
-        let activeStroke: CoverPathPoint[] = [];
-        let liveEl: SVGPathElement | null = null;
-        pathOverlaySvg.addEventListener('pointerdown', (e) => {
+        if (activeHandlePt && pendingPenPoints.length > 0) {
+          const anchor = pendingPenPoints[pendingPenPoints.length - 1];
+          const aPx = pctToPx(anchor.xPct, anchor.yPct);
+          const hPx = pctToPx(activeHandlePt.xPct, activeHandlePt.yPct);
+          toolSvg.append(
+            svgEl('line', { x1: aPx.x, y1: aPx.y, x2: hPx.x, y2: hPx.y, stroke: '#c7a97b', 'stroke-width': 1.2 }),
+            svgEl('circle', { cx: hPx.x, cy: hPx.y, r: 4, fill: '#c7a97b', stroke: '#ffffff', 'stroke-width': 1 }),
+          );
+        }
+      };
+
+      if (activeCanvasTool === 'pen' || activeCanvasTool === 'curvature') {
+        renderLivePenPreview();
+        const commitPenPath = (closed: boolean) => {
+          if (pendingPenPoints.length < 2) {
+            pendingPenPoints = [];
+            renderCoverStudio(container, actions);
+            return;
+          }
+          const finalPts =
+            activeCanvasTool === 'curvature'
+              ? autoSmoothCatmullRom(pendingPenPoints, closed || drawClosedPath, 0.28)
+              : pendingPenPoints.map((p) => ({ ...p }));
+          const created = createPathLayer(face, finalPts, {
+            name: `${activeCanvasTool === 'curvature' ? 'Curve' : 'Pen'} Path ${pathLayers.length + 1}`,
+            closed: closed || drawClosedPath,
+            strokeColor: drawStrokeColor,
+            strokeWidth: drawStrokeWidth,
+            fillColor: closed || drawClosedPath ? (drawFillColor === 'transparent' ? cover.accentColor : drawFillColor) : 'transparent',
+            blendMode: drawBlendMode,
+          });
+          created.strokeDash = drawStrokeDash;
+          pendingPenPoints = [];
+          setSingleSelection(cover, 'path', created.id, false);
+          mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
+        };
+
+        toolSvg.addEventListener('pointermove', (mv) => {
+          if (pendingPenPoints.length > 0) {
+            renderLivePenPreview(evToPct(mv, pendingPenPoints[pendingPenPoints.length - 1]));
+          }
+        });
+        toolSvg.addEventListener('dblclick', (e) => {
+          e.preventDefault();
           e.stopPropagation();
-          pathOverlaySvg.setPointerCapture?.(e.pointerId);
-          activeStroke = [toPct(e)];
-          liveEl = svgEl('path', {
-            d: `M ${activeStroke[0].xPct.toFixed(2)} ${activeStroke[0].yPct.toFixed(2)}`,
+          commitPenPath(false);
+        });
+        toolSvg.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          const ptPct = evToPct(e, pendingPenPoints[pendingPenPoints.length - 1]);
+          // Check close loop on first point
+          if (pendingPenPoints.length >= 3) {
+            const p0 = pctToPx(pendingPenPoints[0].xPct, pendingPenPoints[0].yPct);
+            const curP = pctToPx(ptPct.xPct, ptPct.yPct);
+            if (Math.hypot(curP.x - p0.x, curP.y - p0.y) <= 10) {
+              commitPenPath(true);
+              return;
+            }
+          }
+          const newPt: CoverPathPoint = {
+            xPct: ptPct.xPct,
+            yPct: ptPct.yPct,
+            pointType: activeCanvasTool === 'curvature' ? (e.altKey ? 'corner' : 'smooth') : 'corner',
+          };
+          pendingPenPoints.push(newPt);
+          renderLivePenPreview();
+          if (activeCanvasTool === 'pen') {
+            const sx = e.clientX;
+            const sy = e.clientY;
+            let dragged = false;
+            const onMove = (mv: PointerEvent) => {
+              if (!dragged && Math.hypot(mv.clientX - sx, mv.clientY - sy) < 4) return;
+              dragged = true;
+              const hOut = evToPct(mv, newPt);
+              newPt.outXPct = hOut.xPct;
+              newPt.outYPct = hOut.yPct;
+              if (!mv.altKey) {
+                newPt.inXPct = Number((newPt.xPct * 2 - hOut.xPct).toFixed(2));
+                newPt.inYPct = Number((newPt.yPct * 2 - hOut.yPct).toFixed(2));
+                newPt.pointType = 'symmetric';
+              } else {
+                newPt.pointType = 'corner';
+              }
+              renderLivePenPreview(undefined, hOut);
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              renderLivePenPreview();
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          }
+        });
+      } else if (activeCanvasTool === 'pencil') {
+        let rawPts: Array<{ xPct: number; yPct: number }> = [];
+        let livePoly: SVGPolylineElement | null = null;
+        toolSvg.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          toolSvg.setPointerCapture?.(e.pointerId);
+          rawPts = [evToPct(e)];
+          const p0 = pctToPx(rawPts[0].xPct, rawPts[0].yPct);
+          livePoly = svgEl('polyline', {
+            points: `${p0.x.toFixed(1)},${p0.y.toFixed(1)}`,
             fill: 'none',
             stroke: drawStrokeColor,
-            'stroke-width': String(Math.max(1, drawStrokeWidth)),
+            'stroke-width': String(Math.max(1.5, drawStrokeWidth)),
             'stroke-linecap': 'round',
             'stroke-linejoin': 'round',
-            'vector-effect': 'non-scaling-stroke',
           });
-          pathOverlaySvg.appendChild(liveEl);
+          toolSvg.appendChild(livePoly);
           const onMove = (mv: PointerEvent) => {
-            const pt = toPct(mv);
-            const last = activeStroke[activeStroke.length - 1];
-            if (Math.hypot(pt.xPct - last.xPct, pt.yPct - last.yPct) >= 1.1) {
-              activeStroke.push(pt);
-              liveEl?.setAttribute('d', activeStroke.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.xPct.toFixed(2)} ${p.yPct.toFixed(2)}`).join(' '));
+            const pt = evToPct(mv);
+            const prev = rawPts[rawPts.length - 1];
+            if (Math.hypot(pt.xPct - prev.xPct, pt.yPct - prev.yPct) >= 0.8) {
+              rawPts.push(pt);
+              livePoly?.setAttribute('points', rawPts.map((r) => { const q = pctToPx(r.xPct, r.yPct); return `${q.x.toFixed(1)},${q.y.toFixed(1)}`; }).join(' '));
             }
           };
           const onUp = () => {
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
-            if (activeStroke.length >= 2) {
-              const created = createPathLayer(face, activeStroke, {
-                name: `Brush Stroke ${pathLayers.length + 1}`,
+            if (rawPts.length >= 2) {
+              const fitted = fitFreehandPointsToBezier(rawPts, drawClosedPath, pencilSmoothing);
+              const created = createPathLayer(face, fitted, {
+                name: `Pencil Path ${pathLayers.length + 1}`,
                 closed: drawClosedPath,
                 strokeColor: drawStrokeColor,
                 strokeWidth: drawStrokeWidth,
-                fillColor: drawClosedPath ? drawFillColor : 'transparent',
+                fillColor: drawClosedPath ? (drawFillColor === 'transparent' ? cover.accentColor : drawFillColor) : 'transparent',
                 blendMode: drawBlendMode,
               });
+              created.strokeDash = drawStrokeDash;
               setSingleSelection(cover, 'path', created.id, false);
               mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
             }
@@ -3187,8 +3952,314 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);
         });
+      } else if (
+        activeCanvasTool === 'line' ||
+        activeCanvasTool === 'rect-draw' ||
+        activeCanvasTool === 'ellipse-draw' ||
+        activeCanvasTool === 'poly-draw'
+      ) {
+        toolSvg.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          toolSvg.setPointerCapture?.(e.pointerId);
+          const origin = evToPct(e);
+          const previewEl =
+            activeCanvasTool === 'line'
+              ? svgEl('line', { stroke: drawStrokeColor || '#c7a97b', 'stroke-width': String(Math.max(1.5, drawStrokeWidth)), 'stroke-dasharray': '5 3' })
+              : svgEl('rect', { fill: 'rgba(199,169,123,0.12)', stroke: drawStrokeColor || '#c7a97b', 'stroke-width': '1.5', 'stroke-dasharray': '5 3' });
+          toolSvg.appendChild(previewEl);
+          let curEnd = { ...origin };
+          const onMove = (mv: PointerEvent) => {
+            curEnd = evToPct(mv, mv.shiftKey && activeCanvasTool === 'line' ? origin : undefined);
+            if (activeCanvasTool === 'line') {
+              const p1 = pctToPx(origin.xPct, origin.yPct);
+              const p2 = pctToPx(curEnd.xPct, curEnd.yPct);
+              previewEl.setAttribute('x1', p1.x.toFixed(1));
+              previewEl.setAttribute('y1', p1.y.toFixed(1));
+              previewEl.setAttribute('x2', p2.x.toFixed(1));
+              previewEl.setAttribute('y2', p2.y.toFixed(1));
+            } else {
+              let minX = Math.min(origin.xPct, curEnd.xPct);
+              let maxX = Math.max(origin.xPct, curEnd.xPct);
+              let minY = Math.min(origin.yPct, curEnd.yPct);
+              let maxY = Math.max(origin.yPct, curEnd.yPct);
+              if (mv.shiftKey) {
+                const side = Math.max(maxX - minX, (maxY - minY) * (facePxH / facePxW));
+                maxX = minX + side;
+                maxY = minY + side * (facePxW / facePxH);
+              }
+              const p1 = pctToPx(minX, minY);
+              const p2 = pctToPx(maxX, maxY);
+              previewEl.setAttribute('x', p1.x.toFixed(1));
+              previewEl.setAttribute('y', p1.y.toFixed(1));
+              previewEl.setAttribute('width', Math.max(1, p2.x - p1.x).toFixed(1));
+              previewEl.setAttribute('height', Math.max(1, p2.y - p1.y).toFixed(1));
+            }
+          };
+          const onUp = (up: PointerEvent) => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            curEnd = evToPct(up, up.shiftKey && activeCanvasTool === 'line' ? origin : undefined);
+            if (Math.hypot(curEnd.xPct - origin.xPct, curEnd.yPct - origin.yPct) < 1.5) return;
+            if (activeCanvasTool === 'line') {
+              const created = createPathLayer(
+                face,
+                [
+                  { xPct: origin.xPct, yPct: origin.yPct, pointType: 'corner' },
+                  { xPct: curEnd.xPct, yPct: curEnd.yPct, pointType: 'corner' },
+                ],
+                { name: `Line ${pathLayers.length + 1}`, closed: false, strokeColor: drawStrokeColor, strokeWidth: drawStrokeWidth, fillColor: 'transparent', blendMode: drawBlendMode },
+              );
+              created.strokeDash = drawStrokeDash;
+              setSingleSelection(cover, 'path', created.id, false);
+              mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
+            } else {
+              let minX = Math.min(origin.xPct, curEnd.xPct);
+              let maxX = Math.max(origin.xPct, curEnd.xPct);
+              let minY = Math.min(origin.yPct, curEnd.yPct);
+              let maxY = Math.max(origin.yPct, curEnd.yPct);
+              if (up.shiftKey) {
+                const side = Math.max(maxX - minX, (maxY - minY) * (facePxH / facePxW));
+                maxX = minX + side;
+                maxY = minY + side * (facePxW / facePxH);
+              }
+              const kind: CoverShapeKind =
+                activeCanvasTool === 'rect-draw' ? 'rect' : activeCanvasTool === 'ellipse-draw' ? 'circle' : 'star';
+              const created = createShapeLayer(face, kind, drawFillColor === 'transparent' ? cover.accentColor : drawFillColor);
+              created.xPct = Number(((minX + maxX) / 2).toFixed(2));
+              created.yPct = Number(((minY + maxY) / 2).toFixed(2));
+              created.widthPct = Number(Math.max(4, maxX - minX).toFixed(2));
+              created.heightPct = Number(Math.max(3, maxY - minY).toFixed(2));
+              created.opacity = 0.85;
+              setSingleSelection(cover, 'shape', created.id, false);
+              activeCanvasTool = 'select';
+              mutateCover(actions, (c) => ({ ...c, shapeLayers: [...(c.shapeLayers ?? []), created] }));
+            }
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+      } else if (activeCanvasTool === 'direct' || activeCanvasTool === 'scissors') {
+        const activePl = selectedPathLayer && selectedPathLayer.face === face ? selectedPathLayer : facePaths[facePaths.length - 1] ?? null;
+        if (activeCanvasTool === 'direct' && !activePl && selectedShapeLayer && selectedShapeLayer.face === face) {
+          // Offer instant click-to-convert hint and direct selection of any shape/path
+          toolSvg.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            const ptPct = evToPct(e);
+            const hitShape = [...shapeLayers]
+              .reverse()
+              .find(
+                (s) =>
+                  s.face === face &&
+                  Math.abs(ptPct.xPct - s.xPct) <= s.widthPct / 2 + 2 &&
+                  Math.abs(ptPct.yPct - s.yPct) <= Math.max(4, s.heightPct) / 2 + 2,
+              );
+            if (hitShape) {
+              e.stopPropagation();
+              const conv = convertShapeToPathLayer(hitShape);
+              setSingleSelection(cover, 'path', conv.id, false);
+              mutateCover(actions, (c) => ({
+                ...c,
+                shapeLayers: (c.shapeLayers ?? []).filter((s) => s.id !== hitShape.id),
+                pathLayers: [...(c.pathLayers ?? []), conv],
+              }));
+            }
+          });
+        } else if (activePl) {
+          const liveOutline = svgEl('path', {
+            d: buildSvgPathD(activePl.points, activePl.closed, activePl.subpaths, facePxW, facePxH, 0, 0),
+            fill: 'none',
+            stroke: '#3b82f6',
+            'stroke-width': '1.4',
+            'stroke-dasharray': '4 3',
+          });
+          const hitCurve = svgEl('path', {
+            d: buildSvgPathD(activePl.points, activePl.closed, activePl.subpaths, facePxW, facePxH, 0, 0),
+            fill: 'none',
+            stroke: 'transparent',
+            'stroke-width': '14',
+          });
+          hitCurve.style.cursor = 'copy';
+          hitCurve.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            const ptPct = evToPct(e);
+            const hit = findNearestSegmentOnPath(activePl.points, activePl.closed, ptPct.xPct, ptPct.yPct);
+            if (!hit) return;
+            const inserted = subdivideCubicSegment(activePl.points, activePl.closed, hit.segIndex, hit.t);
+            const newNodeIdx = hit.segIndex + 1;
+            if (activeCanvasTool === 'scissors') {
+              const splitRes = splitPathAtAnchor({ ...activePl, points: inserted }, newNodeIdx);
+              mutateCover(actions, (c) => ({
+                ...c,
+                pathLayers: [...(c.pathLayers ?? []).filter((p) => p.id !== activePl.id), ...splitRes],
+              }));
+              actions.notify('Split vector path at cut point');
+              return;
+            }
+            activePathNodeIndex = newNodeIdx;
+            mutateCover(actions, (c) => ({
+              ...c,
+              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === activePl.id ? { ...p, points: inserted } : p)),
+            }));
+          });
+          toolSvg.append(liveOutline, hitCurve);
+
+          const drawNodeHandles = (pts: CoverPathPoint[]) => {
+            pts.forEach((pt, idx) => {
+              const pPx = pctToPx(pt.xPct, pt.yPct);
+              const isNodeActive = idx === activePathNodeIndex;
+              if (activeCanvasTool === 'direct') {
+                const inH = getInHandle(pt);
+                const outH = getOutHandle(pt);
+                const drawHandle = (hx: number, hy: number, which: 'in' | 'out') => {
+                  if (Math.hypot(hx - pt.xPct, hy - pt.yPct) < 0.08 && !isNodeActive) return;
+                  const hPx = pctToPx(hx, hy);
+                  const lineEl = svgEl('line', { x1: pPx.x, y1: pPx.y, x2: hPx.x, y2: hPx.y, stroke: '#3b82f6', 'stroke-width': '1' });
+                  const circEl = svgEl('circle', { cx: hPx.x, cy: hPx.y, r: '4', fill: '#3b82f6', stroke: '#ffffff', 'stroke-width': '1.2' });
+                  circEl.style.cursor = 'grab';
+                  circEl.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    activePathNodeIndex = idx;
+                    const draftPts = activePl.points.map((q) => ({ ...q }));
+                    const cur = draftPts[idx];
+                    const onMove = (mv: PointerEvent) => {
+                      const mp = evToPct(mv);
+                      if (which === 'in') {
+                        cur.inXPct = mp.xPct;
+                        cur.inYPct = mp.yPct;
+                        if (cur.pointType !== 'corner' && !mv.altKey) {
+                          cur.outXPct = Number((cur.xPct * 2 - mp.xPct).toFixed(2));
+                          cur.outYPct = Number((cur.yPct * 2 - mp.yPct).toFixed(2));
+                        } else if (mv.altKey) cur.pointType = 'corner';
+                      } else {
+                        cur.outXPct = mp.xPct;
+                        cur.outYPct = mp.yPct;
+                        if (cur.pointType !== 'corner' && !mv.altKey) {
+                          cur.inXPct = Number((cur.xPct * 2 - mp.xPct).toFixed(2));
+                          cur.inYPct = Number((cur.yPct * 2 - mp.yPct).toFixed(2));
+                        } else if (mv.altKey) cur.pointType = 'corner';
+                      }
+                      const nextPx = pctToPx(mp.xPct, mp.yPct);
+                      circEl.setAttribute('cx', nextPx.x.toFixed(1));
+                      circEl.setAttribute('cy', nextPx.y.toFixed(1));
+                      lineEl.setAttribute('x2', nextPx.x.toFixed(1));
+                      lineEl.setAttribute('y2', nextPx.y.toFixed(1));
+                      liveOutline.setAttribute('d', buildSvgPathD(draftPts, activePl.closed, activePl.subpaths, facePxW, facePxH, 0, 0));
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      mutateCover(actions, (c) => ({
+                        ...c,
+                        pathLayers: (c.pathLayers ?? []).map((p) => (p.id === activePl.id ? { ...p, points: draftPts } : p)),
+                      }));
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  });
+                  toolSvg.append(lineEl, circEl);
+                };
+                drawHandle(inH.xPct, inH.yPct, 'in');
+                drawHandle(outH.xPct, outH.yPct, 'out');
+              }
+
+              const nodeEl: SVGElement =
+                pt.pointType === 'corner'
+                  ? svgEl('rect', {
+                      x: pPx.x - 4.5,
+                      y: pPx.y - 4.5,
+                      width: 9,
+                      height: 9,
+                      fill: isNodeActive ? '#c7a97b' : '#ffffff',
+                      stroke: '#0b0d12',
+                      'stroke-width': '1.4',
+                    })
+                  : svgEl('circle', {
+                      cx: pPx.x,
+                      cy: pPx.y,
+                      r: '4.5',
+                      fill: isNodeActive ? '#c7a97b' : '#ffffff',
+                      stroke: '#0b0d12',
+                      'stroke-width': '1.4',
+                    });
+              nodeEl.style.cursor = activeCanvasTool === 'scissors' ? 'crosshair' : 'pointer';
+              nodeEl.addEventListener('dblclick', (e) => {
+                if (activeCanvasTool !== 'direct') return;
+                e.stopPropagation();
+                const toggled = activePl.points.map((q, j) =>
+                  j === idx ? { ...q, pointType: (q.pointType === 'corner' ? 'smooth' : 'corner') as CoverPathPoint['pointType'] } : { ...q },
+                );
+                const smoothed = toggled[idx].pointType === 'smooth'
+                  ? autoSmoothCatmullRom(toggled, activePl.closed, 0.25)
+                  : toggled.map((q, j) => (j === idx ? { xPct: q.xPct, yPct: q.yPct, pointType: 'corner' as const } : q));
+                mutateCover(actions, (c) => ({
+                  ...c,
+                  pathLayers: (c.pathLayers ?? []).map((p) => (p.id === activePl.id ? { ...p, points: smoothed } : p)),
+                }));
+              });
+              nodeEl.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                if (activeCanvasTool === 'scissors') {
+                  const splitRes = splitPathAtAnchor(activePl, idx);
+                  mutateCover(actions, (c) => ({
+                    ...c,
+                    pathLayers: [...(c.pathLayers ?? []).filter((p) => p.id !== activePl.id), ...splitRes],
+                  }));
+                  actions.notify('Split vector path at anchor');
+                  return;
+                }
+                activePathNodeIndex = idx;
+                const draftPts = activePl.points.map((q) => ({ ...q }));
+                const orig = { ...draftPts[idx] };
+                let moved = false;
+                const onMove = (mv: PointerEvent) => {
+                  moved = true;
+                  const mp = evToPct(mv);
+                  const dx = mp.xPct - orig.xPct;
+                  const dy = mp.yPct - orig.yPct;
+                  const tgt = draftPts[idx];
+                  tgt.xPct = Number(mp.xPct.toFixed(2));
+                  tgt.yPct = Number(mp.yPct.toFixed(2));
+                  if (orig.inXPct !== undefined) tgt.inXPct = Number((orig.inXPct + dx).toFixed(2));
+                  if (orig.inYPct !== undefined) tgt.inYPct = Number((orig.inYPct + dy).toFixed(2));
+                  if (orig.outXPct !== undefined) tgt.outXPct = Number((orig.outXPct + dx).toFixed(2));
+                  if (orig.outYPct !== undefined) tgt.outYPct = Number((orig.outYPct + dy).toFixed(2));
+                  const nextPx = pctToPx(tgt.xPct, tgt.yPct);
+                  if (nodeEl.tagName.toLowerCase() === 'rect') {
+                    nodeEl.setAttribute('x', (nextPx.x - 4.5).toFixed(1));
+                    nodeEl.setAttribute('y', (nextPx.y - 4.5).toFixed(1));
+                  } else {
+                    nodeEl.setAttribute('cx', nextPx.x.toFixed(1));
+                    nodeEl.setAttribute('cy', nextPx.y.toFixed(1));
+                  }
+                  liveOutline.setAttribute('d', buildSvgPathD(draftPts, activePl.closed, activePl.subpaths, facePxW, facePxH, 0, 0));
+                };
+                const onUp = () => {
+                  window.removeEventListener('pointermove', onMove);
+                  window.removeEventListener('pointerup', onUp);
+                  if (!moved) {
+                    renderCoverStudio(container, actions);
+                    return;
+                  }
+                  mutateCover(actions, (c) => ({
+                    ...c,
+                    pathLayers: (c.pathLayers ?? []).map((p) => (p.id === activePl.id ? { ...p, points: draftPts } : p)),
+                  }));
+                };
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+              });
+              toolSvg.appendChild(nodeEl);
+            });
+          };
+          drawNodeHandles(activePl.points);
+        }
       }
-      faceEl.appendChild(pathOverlaySvg);
+
+      unclippedOverlayEl.appendChild(toolSvg);
     }
 
     if (isDesktopProCover) {
@@ -3213,13 +4284,13 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       }
       comments.forEach((cm, idx) => {
         if (cm.face !== face) return;
-        faceEl.appendChild(
+        unclippedOverlayEl.appendChild(
           el('button', {
             className: `qv-cover-pin${cm.resolved ? ' is-resolved' : ''}`,
             text: String(idx + 1),
             attrs: { type: 'button', 'aria-label': `Review pin ${idx + 1}` },
             tooltip: { title: cm.author, short: cm.text },
-            style: { left: `${cm.xPct}%`, top: `${cm.yPct}%` },
+            style: { left: `${cm.xPct}%`, top: `${cm.yPct}%`, pointerEvents: 'auto' },
             on: {
               click: (e) => {
                 e.stopPropagation();
@@ -3232,10 +4303,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
     }
 
-    return { bindCanvaBoardDrag, appendSelectionHandles };
+    return { artSurfaceEl, unclippedOverlayEl, bindCanvaBoardDrag, appendSelectionHandles, attachOverhangProxy };
   };
 
-  // --- Shared Helper for Core Text & Draggable Face Blocks (No Edge Wrapping!) ---
+  // --- Shared Helper for Core Text & Draggable Face Blocks ---
   const createPositionedTextNode = (
     faceEl: HTMLElement,
     faceTools: ReturnType<typeof renderFaceLayers>,
@@ -3325,19 +4396,22 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       opts.innerEl ?? null,
     );
 
+    let selMirror: HTMLElement | undefined;
     if (isSelected) {
-      faceTools.appendSelectionHandles(node, {
+      selMirror = faceTools.appendSelectionHandles(node, {
+        initialX: pl.xPct,
+        initialY: pl.yPct,
         initialW: boxW,
-        initialH: pl.fontSize * 1.6,
+        initialH: Math.max(6, ((pl.fontSize * 1.6) / frontH) * 100),
         initialRot: pl.rotationDeg ?? 0,
         textWidthResize: true,
         onResize: (nw, _nh, dir) => {
           if (dir === 'e' || dir === 'w') {
-            const cw = clamp(nw, 14, 96);
+            const cw = clamp(nw, 10, 200);
             node.style.width = `${cw}%`;
             opts.onLiveWidth?.(cw);
           } else {
-            const nf = clamp(Math.round((nw / Math.max(10, boxW)) * pl.fontSize), 8, 72);
+            const nf = clamp(Math.round((nw / Math.max(10, boxW)) * pl.fontSize), 8, 96);
             node.style.fontSize = `${nf}px`;
             opts.onLiveFontSize?.(nf);
           }
@@ -3351,20 +4425,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
     }
 
-    faceTools.bindCanvaBoardDrag(
-      node,
-      itemKey,
-      pl.locked,
-      () => pl.rotationDeg ?? 0,
-      () => [false, false],
-      (additive) => {
-        setSingleSelection(cover, opts.selKind, opts.selKey, additive);
-        activeInspectorTab = 'properties';
-      },
-      opts.onCommitPos,
-    );
+    const onSel = (additive: boolean) => {
+      setSingleSelection(cover, opts.selKind, opts.selKey, additive);
+      activeInspectorTab = 'properties';
+    };
+    faceTools.bindCanvaBoardDrag(node, itemKey, pl.locked, () => pl.rotationDeg ?? 0, () => [false, false], onSel, opts.onCommitPos, selMirror);
     attachContextMenu(node, () => buildUniversalSelectionMenu(opts.selKind, opts.selKey));
-    faceEl.appendChild(node);
+    faceTools.attachOverhangProxy(itemKey, pl.xPct, pl.yPct, boxW, 10, pl.rotationDeg ?? 0, pl.locked, onSel, opts.onCommitPos, () => buildUniversalSelectionMenu(opts.selKind, opts.selKey), node, selMirror);
+    faceTools.artSurfaceEl.appendChild(node);
   };
 
   // --- Build Faces ---
@@ -3377,6 +4445,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         height: `${frontH}px`,
         color: cover.textColor,
         fontFamily: fontCss,
+        zIndex: activeTargetFace() === 'front' ? '8' : '2',
       },
       on: {
         pointerdown: (e) => {
@@ -3386,17 +4455,19 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         },
       },
     });
-    appendFaceBackdropLayers(frontCanvas, 'front');
+    const backdropClip = el('div', { className: 'qv-face-backdrop-clip' });
+    appendFaceBackdropLayers(backdropClip, 'front');
     const hasSeededFrames = shapeLayers.some((s) => s.face === 'front' && s.templateSeeded);
     if (!hasSeededFrames && (cover.template === 'obsidian-foil' || cover.template === 'ivory-classic')) {
-      frontCanvas.appendChild(el('div', { style: { position: 'absolute', inset: '24px', border: `1.5px solid ${cover.accentColor}`, pointerEvents: 'none', zIndex: '2' } }));
+      backdropClip.appendChild(el('div', { style: { position: 'absolute', inset: '24px', border: `1.5px solid ${cover.accentColor}`, pointerEvents: 'none', zIndex: '2' } }));
     } else if (!hasSeededFrames && cover.template === 'editorial-band') {
-      frontCanvas.appendChild(el('div', { style: { position: 'absolute', left: '0', right: '0', top: '62%', height: '6px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
+      backdropClip.appendChild(el('div', { style: { position: 'absolute', left: '0', right: '0', top: '62%', height: '6px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
     } else if (!hasSeededFrames && cover.template === 'minimal-spine') {
-      frontCanvas.appendChild(el('div', { style: { position: 'absolute', left: '24px', top: '24px', bottom: '24px', width: '5px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
+      backdropClip.appendChild(el('div', { style: { position: 'absolute', left: '24px', top: '24px', bottom: '24px', width: '5px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
     }
+    frontCanvas.appendChild(backdropClip);
 
-    const faceTools = renderFaceLayers(frontCanvas, 'front');
+    const faceTools = renderFaceLayers(frontCanvas, 'front', backdropClip);
 
     const bindCoreText = (
       key: CoverElementKey,
@@ -3496,6 +4567,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         height: `${frontH}px`,
         color: cover.textColor,
         fontFamily: fontCss,
+        zIndex: activeTargetFace() === 'back' ? '8' : '2',
       },
       on: {
         pointerdown: (e) => {
@@ -3505,8 +4577,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         },
       },
     });
-    appendFaceBackdropLayers(back, 'back');
-    const faceTools = renderFaceLayers(back, 'back');
+    const backdropClip = el('div', { className: 'qv-face-backdrop-clip' });
+    appendFaceBackdropLayers(backdropClip, 'back');
+    back.appendChild(backdropClip);
+    const faceTools = renderFaceLayers(back, 'back', backdropClip);
 
     const bindFaceTextBlock = (fk: 'back-headline' | 'back-blurb' | 'author-bio', text: string, defColor: string) => {
       const cfg = cover.faceElements?.[fk];
@@ -3565,6 +4639,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         height: `${frontH}px`,
         color: cover.accentColor,
         fontFamily: fontCss,
+        zIndex: activeTargetFace() === 'spine' ? '8' : '2',
       },
       on: {
         pointerdown: (e) => {
@@ -3574,8 +4649,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         },
       },
     });
-    appendFaceBackdropLayers(spine, 'spine');
-    const faceTools = renderFaceLayers(spine, 'spine');
+    const backdropClip = el('div', { className: 'qv-face-backdrop-clip' });
+    appendFaceBackdropLayers(backdropClip, 'spine');
+    spine.appendChild(backdropClip);
+    const faceTools = renderFaceLayers(spine, 'spine', backdropClip);
     const spCfg = cover.faceElements?.['spine-title'];
     if (spCfg && spCfg.visible !== false) {
       const spKey = 'face-block:spine-title';
@@ -3614,7 +4691,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           })),
       );
       attachContextMenu(spineTxt, () => buildUniversalSelectionMenu('face-block', 'spine-title'));
-      spine.appendChild(spineTxt);
+      faceTools.artSurfaceEl.appendChild(spineTxt);
     }
     return spine;
   };
@@ -3631,6 +4708,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           height: `${frontH}px`,
           color: cover.textColor,
           fontFamily: fontCss,
+          zIndex: activeTargetFace() === side ? '8' : '2',
         },
         on: {
           pointerdown: (e) => {
@@ -3642,8 +4720,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       },
       el('span', { className: 'bv-mono-tag', text: side === 'front-flap' ? 'FRONT FLAP' : 'BACK FLAP', style: { color: cover.accentColor, position: 'relative', zIndex: '3' } }),
     );
-    appendFaceBackdropLayers(flap, side);
-    const faceTools = renderFaceLayers(flap, side);
+    const backdropClip = el('div', { className: 'qv-face-backdrop-clip' });
+    appendFaceBackdropLayers(backdropClip, side);
+    flap.appendChild(backdropClip);
+    const faceTools = renderFaceLayers(flap, side, backdropClip);
     const cfg = cover.faceElements?.[side];
     if (cfg) {
       createPositionedTextNode(flap, faceTools, {
@@ -3819,7 +4899,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const target = e.target as HTMLElement;
     const isMiddlePan = e.button === 1;
     const isSpacePan = e.button === 0 && spaceHeld;
-    if (isMiddlePan || isSpacePan) {
+    const isHandTool = e.button === 0 && activeCanvasTool === 'hand';
+    if (isMiddlePan || isSpacePan || isHandTool) {
       e.preventDefault();
       const sx = e.clientX;
       const sy = e.clientY;
@@ -3845,12 +4926,55 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       return;
     }
 
+    if (e.button === 0 && activeCanvasTool === 'eyedropper') {
+      e.preventDefault();
+      e.stopPropagation();
+      const hitEl = target.closest<HTMLElement>('[data-shape-id], [data-path-id], [data-text-id], [data-cover-el]');
+      let sampled = cover.backgroundColor;
+      if (hitEl?.dataset.shapeId) {
+        const sh = shapeLayers.find((x) => x.id === hitEl.dataset.shapeId);
+        if (sh) sampled = sh.fillColor && sh.fillColor !== 'transparent' ? sh.fillColor : sh.strokeColor || cover.accentColor;
+      } else if (hitEl?.dataset.pathId) {
+        const pl = pathLayers.find((x) => x.id === hitEl.dataset.pathId);
+        if (pl) sampled = pl.fillColor && pl.fillColor !== 'transparent' ? pl.fillColor : pl.strokeColor || cover.accentColor;
+      } else if (hitEl?.dataset.textId) {
+        const tl = textLayers.find((x) => x.id === hitEl.dataset.textId);
+        if (tl) sampled = tl.color || cover.textColor;
+      } else if (hitEl?.dataset.coverEl) {
+        const ce = cover.elements[hitEl.dataset.coverEl as CoverElementKey];
+        if (ce?.color) sampled = ce.color;
+      }
+      if (selectedShapeLayer) {
+        mutateCover(actions, (c) => ({
+          ...c,
+          shapeLayers: (c.shapeLayers ?? []).map((s) => (s.id === selectedShapeLayer.id ? { ...s, fillColor: sampled } : s)),
+        }));
+      } else if (selectedPathLayer) {
+        mutateCover(actions, (c) => ({
+          ...c,
+          pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, fillColor: sampled } : p)),
+        }));
+      } else if (selectedTextLayer) {
+        mutateCover(actions, (c) => ({
+          ...c,
+          textLayers: (c.textLayers ?? []).map((t) => (t.id === selectedTextLayer.id ? { ...t, color: sampled } : t)),
+        }));
+      } else {
+        drawFillColor = sampled;
+        drawStrokeColor = sampled;
+      }
+      actions.notify(`Sampled color ${sampled}`);
+      return;
+    }
+
     if (
       e.button === 0 &&
+      activeCanvasTool === 'select' &&
       !target.closest('.bv-cover-drag-item') &&
       !target.closest('.qv-cover-handle') &&
       !target.closest('.qv-inline-text-editor') &&
-      !target.closest('.qv-cover-pin')
+      !target.closest('.qv-cover-pin') &&
+      !target.closest('.qv-overhang-hit-proxy')
     ) {
       e.preventDefault();
       const startX = e.clientX;
@@ -3955,11 +5079,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
   const canDuplicate =
     hasSelection &&
-    selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:'));
+    selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:') || k.startsWith('path:'));
   const canFlip =
-    hasSelection && selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:'));
+    hasSelection && selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('path:'));
   const canGroup =
-    selectedKeysList.filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:')).length >= 2;
+    selectedKeysList.filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:') || k.startsWith('path:')).length >= 2;
+  const canConvertToPath = selectedKeysList.some((k) => k.startsWith('shape:'));
+  const canPathfinderTop =
+    selectedKeysList.filter((k) => k.startsWith('shape:') || k.startsWith('path:')).length >= 2;
 
   const contextualStrip = el(
     'div',
@@ -3969,6 +5096,11 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       text: hasSelection ? (selectedKeysList.length > 1 ? `${selectedKeysList.length} Selected` : 'Selection') : 'No Selection',
     }),
     selIconBtn('copy-layer', 'Duplicate', 'Duplicate selected layer (Ctrl+D)', duplicateSelectedLayers, canDuplicate),
+    selIconBtn('pen-tool', 'Convert to Editable Path', 'Convert selected shape into Bézier anchor points', convertSelectedShapesToPaths, canConvertToPath),
+    selIconBtn('path-unite', 'Pathfinder Unite', 'Merge selected shapes/paths into one union contour', () => runPathfinderOnSelection('unite'), canPathfinderTop),
+    selIconBtn('path-subtract', 'Pathfinder Minus Front', 'Cut upper shapes out of bottom shape', () => runPathfinderOnSelection('subtract'), canPathfinderTop),
+    selIconBtn('path-intersect', 'Pathfinder Intersect', 'Keep only overlapping region of selected shapes', () => runPathfinderOnSelection('intersect'), canPathfinderTop),
+    selIconBtn('path-exclude', 'Pathfinder Exclude', 'Exclude overlapping interior (XOR compound path)', () => runPathfinderOnSelection('exclude'), canPathfinderTop),
     selIconBtn('align-left', 'Align Left', 'Align selection left', () => applyAlignToSelected('left')),
     selIconBtn('align-center', 'Center Horizontally', 'Center selection horizontally', () => applyAlignToSelected('center-x')),
     selIconBtn('align-right', 'Align Right', 'Align selection right', () => applyAlignToSelected('right')),
@@ -3976,8 +5108,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     selIconBtn('align-middle', 'Middle Vertically', 'Center selection vertically', () => applyAlignToSelected('middle-y')),
     selIconBtn('align-bottom', 'Align Bottom', 'Align selection bottom', () => applyAlignToSelected('bottom')),
     selIconBtn('distribute-v', 'Tidy Stack', 'Distribute selected layers evenly vertically', () => applyAlignToSelected('tidy'), selectedKeysList.length >= 2),
-    selIconBtn('flip-h', 'Flip Horizontal', 'Mirror graphic or shape horizontally', () => flipSelected('h'), canFlip),
-    selIconBtn('flip-v', 'Flip Vertical', 'Mirror graphic or shape vertically', () => flipSelected('v'), canFlip),
+    selIconBtn('flip-h', 'Flip Horizontal', 'Mirror graphic, shape, or path horizontally', () => flipSelected('h'), canFlip),
+    selIconBtn('flip-v', 'Flip Vertical', 'Mirror graphic, shape, or path vertically', () => flipSelected('v'), canFlip),
     selIconBtn('bring-to-front', 'Bring to Front', 'Move selection above all layers', () => bumpAnyZ(selectedKeysList, 'front')),
     selIconBtn('bring-front', 'Bring Forward', 'Move selection forward one step (])', () => bumpAnyZ(selectedKeysList, 'forward')),
     selIconBtn('send-back', 'Send Backward', 'Send selection backward one step ([)', () => bumpAnyZ(selectedKeysList, 'backward')),
@@ -4009,6 +5141,50 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
+    const low = e.key.toLowerCase();
+    if (!mod && !e.altKey) {
+      const toolKeyMap: Record<string, StudioCanvasTool> = {
+        v: 'select',
+        a: 'direct',
+        p: 'pen',
+        c: 'curvature',
+        n: 'pencil',
+        '\\': 'line',
+        m: 'rect-draw',
+        l: 'ellipse-draw',
+        y: 'poly-draw',
+        k: 'scissors',
+        i: 'eyedropper',
+        h: 'hand',
+      };
+      if (toolKeyMap[low]) {
+        e.preventDefault();
+        setActiveCanvasTool(toolKeyMap[low]);
+        return;
+      }
+      if (e.key === 'Enter' && (activeCanvasTool === 'pen' || activeCanvasTool === 'curvature') && pendingPenPoints.length >= 2) {
+        e.preventDefault();
+        const face = activeTargetFace();
+        const pts =
+          activeCanvasTool === 'curvature'
+            ? autoSmoothCatmullRom(pendingPenPoints, drawClosedPath, 0.28)
+            : pendingPenPoints.map((p) => ({ ...p }));
+        const created = createPathLayer(face, pts, {
+          name: `Vector Path ${pathLayers.length + 1}`,
+          closed: drawClosedPath,
+          strokeColor: drawStrokeColor,
+          strokeWidth: drawStrokeWidth,
+          fillColor: drawClosedPath ? (drawFillColor === 'transparent' ? cover.accentColor : drawFillColor) : 'transparent',
+          blendMode: drawBlendMode,
+        });
+        created.strokeDash = drawStrokeDash;
+        pendingPenPoints = [];
+        setSingleSelection(cover, 'path', created.id, false);
+        mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
+        return;
+      }
+    }
+
     if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal')) {
       e.preventDefault();
       applyStudioZoom(studioZoom * 1.15);
@@ -4018,22 +5194,32 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     } else if (mod && e.key === '0') {
       e.preventDefault();
       resetCoverView();
-    } else if (mod && e.key.toLowerCase() === 'd') {
+    } else if (mod && low === 'd') {
       e.preventDefault();
       duplicateSelectedLayers();
-    } else if (mod && e.key.toLowerCase() === 'c') {
+    } else if (mod && low === 'c') {
       e.preventDefault();
       copySelectedLayers();
-    } else if (mod && e.key.toLowerCase() === 'x') {
+    } else if (mod && low === 'x') {
       e.preventDefault();
       copySelectedLayers();
       deleteSelectedLayers();
-    } else if (mod && e.key.toLowerCase() === 'v') {
+    } else if (mod && low === 'v') {
       e.preventDefault();
       pasteCopiedLayers();
-    } else if (mod && e.key.toLowerCase() === 'g') {
+    } else if (mod && low === 'g') {
       e.preventDefault();
       groupSelectedLayers(e.shiftKey);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && activeCanvasTool === 'direct' && selectedPathLayer && activePathNodeIndex !== null && selectedPathLayer.points.length >= 3) {
+      e.preventDefault();
+      const dropIdx = activePathNodeIndex;
+      activePathNodeIndex = null;
+      mutateCover(actions, (c) => ({
+        ...c,
+        pathLayers: (c.pathLayers ?? []).map((p) =>
+          p.id === selectedPathLayer.id ? { ...p, points: p.points.filter((_, idx) => idx !== dropIdx) } : p,
+        ),
+      }));
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection) {
       e.preventDefault();
       deleteSelectedLayers();
@@ -4050,9 +5236,16 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0,
         e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0,
       );
-    } else if (e.key === 'Escape' && hasSelection) {
-      clearCoverSelection();
-      renderCoverStudio(container, actions);
+    } else if (e.key === 'Escape') {
+      if (pendingPenPoints.length > 0) {
+        pendingPenPoints = [];
+        renderCoverStudio(container, actions);
+      } else if (activeCanvasTool !== 'select') {
+        setActiveCanvasTool('select');
+      } else if (hasSelection) {
+        clearCoverSelection();
+        renderCoverStudio(container, actions);
+      }
     }
   };
   window.addEventListener('keydown', activeCoverKeyHandler);
@@ -4071,6 +5264,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     {
       heading: 'Cover Canvas',
       items: [
+        { label: clipToBoard ? 'Show Full Pasteboard Bleed' : 'Clip Artwork to Cover Trim', icon: 'trim-clip', checked: clipToBoard, onSelect: () => mutateCover(actions, (c) => ({ ...c, clipToBoard: !clipToBoard }), true, false) },
         { label: showGridOverlay ? 'Hide Grid Overlay' : 'Show Grid Overlay', icon: 'grid-snap', checked: showGridOverlay, onSelect: () => mutateCover(actions, (c) => ({ ...c, showGrid: !showGridOverlay }), true, false) },
         { label: snapGridEnabled ? 'Disable Magnetic Snap' : 'Enable Magnetic Snap', icon: 'magnet', checked: snapGridEnabled, onSelect: () => mutateCover(actions, (c) => ({ ...c, snapToGrid: !snapGridEnabled }), true, false) },
         { label: showBleedGuides ? 'Hide Safe Trim Guides' : 'Show Safe Trim Guides', icon: 'guides', checked: showBleedGuides, onSelect: () => mutateCover(actions, (c) => ({ ...c, showGuides: !showBleedGuides }), true, false) },
@@ -4078,14 +5272,44 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     },
   ]);
 
+  const dockTool = (t: StudioCanvasTool, ic: IconName, title: string, desc: string) =>
+    el(
+      'button',
+      {
+        className: `qv-vector-tool-btn${activeCanvasTool === t ? ' is-active' : ''}`,
+        attrs: { type: 'button', 'aria-label': title },
+        tooltip: { title, short: desc, placement: 'right' },
+        on: { click: () => setActiveCanvasTool(t) },
+      },
+      icon(ic, 15),
+    );
+
+  const vectorDock = el(
+    'div',
+    { className: 'qv-vector-tool-dock', attrs: { role: 'toolbar', 'aria-label': 'Illustrator Vector Tools' } },
+    dockTool('select', 'cursor', 'Select & Transform (V)', 'Move, resize, rotate, or marquee-select objects anywhere on the cover and bleed.'),
+    dockTool('direct', 'direct-select', 'Direct Node Editor (A)', 'Drag Bézier anchor points and handles, click a segment to add nodes, or convert a shape.'),
+    dockTool('pen', 'pen-tool', 'Pen Tool (P)', 'Click corner vertices or drag out symmetric Bézier handles; Enter finishes open path.'),
+    dockTool('curvature', 'curvature-tool', 'Curvature Pen (C)', 'Click to lay down automatic smooth spline curves (Alt+Click places corner vertex).'),
+    dockTool('pencil', 'pencil-tool', 'Smooth Pencil (N)', 'Sketch freehand curves anywhere on the board and bleed with automatic Bézier fitting.'),
+    dockTool('line', 'line-tool', 'Line Segment (\\)', 'Drag straight lines with optional caps, arrowheads, and dash patterns.'),
+    dockTool('rect-draw', 'frame-box', 'Rectangle Shape (M)', 'Drag out a rectangle (Shift constrains square) directly on canvas.'),
+    dockTool('ellipse-draw', 'shapes', 'Ellipse Shape (L)', 'Drag out an ellipse or circle (Shift constrains circle) directly on canvas.'),
+    dockTool('poly-draw', 'ornament', 'Star & Polygon (Y)', 'Drag out a radial star across the cover or pasteboard.'),
+    dockTool('scissors', 'scissors', 'Scissors Split (K)', 'Click a path anchor or segment edge to cut open or split paths.'),
+    dockTool('eyedropper', 'eyedropper', 'Eyedropper (I)', 'Sample any layer fill or ink color from the cover.'),
+    dockTool('hand', 'hand', 'Hand Pan (H)', 'Drag the pasteboard viewport freely.'),
+  );
+
+  stageWrap.dataset.canvasTool = activeCanvasTool;
   stageScroll.appendChild(wrap);
   const bottomStatusStrip = el(
     'div',
     { className: 'qv-studio-status-strip' },
-    el('span', { className: 'bv-mono-tag', text: `Trim ${trim.label} | Spine ${spineInches}" | Zoom ${Math.round(studioZoom * 100)}%` }),
-    el('span', { className: 'bv-mono-tag', text: 'Drag marquee box to multi-select, Space+Drag to pan, Ctrl+Wheel to zoom' }),
+    el('span', { className: 'bv-mono-tag', text: `Trim ${trim.label} | Spine ${spineInches}" | Zoom ${Math.round(studioZoom * 100)}% | ${clipToBoard ? 'Trim Clipped' : 'Pasteboard Bleed'}` }),
+    el('span', { className: 'bv-mono-tag', text: activeCanvasTool === 'pen' || activeCanvasTool === 'curvature' ? 'Pen: Click or drag handles, Enter to commit, Esc to clear' : 'Drag layers freely past cover borders | Space+Drag pan | V/A/P/C/N tools' }),
   );
-  stageWrap.append(contextualStrip, stageScroll, bottomStatusStrip);
+  stageWrap.append(contextualStrip, vectorDock, stageScroll, bottomStatusStrip);
 
   // --- Right Panel: Unified Properties + Draggable Layers for ALL Elements ---
   const rightDock = el('aside', { className: 'qv-studio-right' });
@@ -4419,23 +5643,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           { style: { display: 'grid', gridTemplateColumns: w !== undefined ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: '4px' } },
           el('input', {
             className: 'bv-input',
-            attrs: { type: 'number', step: 1, min: 0, max: 100, value: String(Math.round(x)), 'aria-label': 'X Percent' },
+            attrs: { type: 'number', step: 1, min: -150, max: 250, value: String(Math.round(x)), 'aria-label': 'X Percent' },
             tooltip: { title: 'X %', short: 'Horizontal center coordinate (%).' },
-            on: { change: (e) => onPatch({ xPct: clamp(Number((e.target as HTMLInputElement).value), 0, 100) }) },
+            on: { change: (e) => onPatch({ xPct: clamp(Number((e.target as HTMLInputElement).value), -150, 250) }) },
           }),
           el('input', {
             className: 'bv-input',
-            attrs: { type: 'number', step: 1, min: 0, max: 100, value: String(Math.round(y)), 'aria-label': 'Y Percent' },
+            attrs: { type: 'number', step: 1, min: -150, max: 250, value: String(Math.round(y)), 'aria-label': 'Y Percent' },
             tooltip: { title: 'Y %', short: 'Vertical center coordinate (%).' },
-            on: { change: (e) => onPatch({ yPct: clamp(Number((e.target as HTMLInputElement).value), 0, 100) }) },
+            on: { change: (e) => onPatch({ yPct: clamp(Number((e.target as HTMLInputElement).value), -150, 250) }) },
           }),
           ...(w !== undefined
             ? [
                 el('input', {
                   className: 'bv-input',
-                  attrs: { type: 'number', step: 1, min: 6, max: 100, value: String(Math.round(w)), 'aria-label': 'Width Percent' },
+                  attrs: { type: 'number', step: 1, min: 1, max: 260, value: String(Math.round(w)), 'aria-label': 'Width Percent' },
                   tooltip: { title: 'Width %', short: 'Box width relative to face.' },
-                  on: { change: (e) => onPatch({ widthPct: clamp(Number((e.target as HTMLInputElement).value), 6, 100) }) },
+                  on: { change: (e) => onPatch({ widthPct: clamp(Number((e.target as HTMLInputElement).value), 1, 260) }) },
                 }),
               ]
             : []),
@@ -4652,11 +5876,50 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       );
       rightBody.append(
         el('span', { className: 'bv-panel-title', text: `Shape: ${selectedShapeLayer.name}` }),
+        el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          el('button', {
+            className: 'bv-mini-btn bv-btn-primary',
+            text: 'Convert to Editable Path',
+            attrs: { type: 'button' },
+            on: { click: convertSelectedShapesToPaths },
+          }),
+          el('button', {
+            className: 'bv-mini-btn',
+            text: 'Edit Nodes (A)',
+            attrs: { type: 'button' },
+            on: {
+              click: () => {
+                convertSelectedShapesToPaths();
+                activeCanvasTool = 'direct';
+              },
+            },
+          }),
+        ),
         geomRow(selectedShapeLayer.xPct, selectedShapeLayer.yPct, selectedShapeLayer.widthPct, selectedShapeLayer.rotationDeg, (p) => sPatch(p)),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Height (${selectedShapeLayer.heightPct}%)` }), el('input', {
-          attrs: { type: 'range', min: 1, max: 100, step: 1, value: selectedShapeLayer.heightPct },
+          attrs: { type: 'range', min: 1, max: 240, step: 1, value: selectedShapeLayer.heightPct },
           on: { change: (e) => sPatch({ heightPct: Number((e.target as HTMLInputElement).value) }) },
         })),
+        ...(selectedShapeLayer.shape === 'star' || selectedShapeLayer.shape === 'burst'
+          ? [
+              el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Star Points (${selectedShapeLayer.starPoints ?? (selectedShapeLayer.shape === 'burst' ? 12 : 5)})` }), el('input', {
+                attrs: { type: 'range', min: 3, max: 24, step: 1, value: selectedShapeLayer.starPoints ?? (selectedShapeLayer.shape === 'burst' ? 12 : 5) },
+                on: { change: (e) => sPatch({ starPoints: Number((e.target as HTMLInputElement).value) }) },
+              })),
+              el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Inner Radius (${Math.round((selectedShapeLayer.starInnerRatio ?? 0.42) * 100)}%)` }), el('input', {
+                attrs: { type: 'range', min: 0.2, max: 0.9, step: 0.04, value: selectedShapeLayer.starInnerRatio ?? (selectedShapeLayer.shape === 'burst' ? 0.68 : 0.42) },
+                on: { change: (e) => sPatch({ starInnerRatio: Number((e.target as HTMLInputElement).value) }) },
+              })),
+            ]
+          : []),
+        ...(selectedShapeLayer.shape === 'polygon'
+          ? [
+              el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Polygon Sides (${selectedShapeLayer.polygonSides ?? 6})` }), el('input', {
+                attrs: { type: 'range', min: 3, max: 16, step: 1, value: selectedShapeLayer.polygonSides ?? 6 },
+                on: { change: (e) => sPatch({ polygonSides: Number((e.target as HTMLInputElement).value) }) },
+              })),
+            ]
+          : []),
         el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
           el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill' }), el('input', { attrs: { type: 'color', value: selectedShapeLayer.fillColor.startsWith('#') ? selectedShapeLayer.fillColor : cover.accentColor }, on: { change: (e) => sPatch({ fillColor: (e.target as HTMLInputElement).value }) } })),
           el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Grad End' }), el('input', { attrs: { type: 'color', value: selectedShapeLayer.gradientEndColor || cover.accentColor }, on: { change: (e) => sPatch({ gradientEndColor: (e.target as HTMLInputElement).value }) } })),
@@ -4724,16 +5987,161 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         ),
       );
     } else if (selectedPathLayer) {
+      const pl = selectedPathLayer;
+      const b = computePathBounds(pl);
+      const pReplace = (updater: (cur: CoverPathLayer) => CoverPathLayer) =>
+        mutateCover(actions, (c) => ({
+          ...c,
+          pathLayers: (c.pathLayers ?? []).map((p) => (p.id === pl.id ? updater(p) : p)),
+        }));
+      const pPatch = (patch: Partial<CoverPathLayer>) => pReplace((cur) => ({ ...cur, ...patch }));
+      const fillModeSel = el(
+        'select',
+        {
+          className: 'bv-input',
+          on: {
+            change: () => {
+              const v = fillModeSel.value;
+              if (v === 'none') pPatch({ fillColor: 'transparent', gradientMode: 'solid' });
+              else if (v === 'solid') pPatch({ fillColor: pl.fillColor === 'transparent' ? cover.accentColor : pl.fillColor, gradientMode: 'solid' });
+              else pPatch({ fillColor: pl.fillColor === 'transparent' ? cover.accentColor : pl.fillColor, gradientMode: v as 'linear' | 'radial', gradientEndColor: pl.gradientEndColor || cover.backgroundColor });
+            },
+          },
+        },
+        el('option', { text: 'No Fill', attrs: { value: 'none', selected: pl.fillColor === 'transparent' } }),
+        el('option', { text: 'Solid Fill', attrs: { value: 'solid', selected: pl.fillColor !== 'transparent' && (!pl.gradientMode || pl.gradientMode === 'solid') } }),
+        el('option', { text: 'Linear Gradient', attrs: { value: 'linear', selected: pl.gradientMode === 'linear' } }),
+        el('option', { text: 'Radial Gradient', attrs: { value: 'radial', selected: pl.gradientMode === 'radial' } }),
+      );
+      const pDashSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ strokeDash: pDashSel.value as CoverPathLayer['strokeDash'] }) } },
+        el('option', { text: 'Solid', attrs: { value: 'solid', selected: !pl.strokeDash || pl.strokeDash === 'solid' } }),
+        el('option', { text: 'Dashed', attrs: { value: 'dashed', selected: pl.strokeDash === 'dashed' } }),
+        el('option', { text: 'Dotted', attrs: { value: 'dotted', selected: pl.strokeDash === 'dotted' } }),
+        el('option', { text: 'Dash-Dot', attrs: { value: 'dash-dot', selected: pl.strokeDash === 'dash-dot' } }),
+        el('option', { text: 'Long Dash', attrs: { value: 'long-dash', selected: pl.strokeDash === 'long-dash' } }),
+      );
+      const pRuleSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ fillRule: pRuleSel.value as 'nonzero' | 'evenodd' }) } },
+        el('option', { text: 'Non-Zero', attrs: { value: 'nonzero', selected: !pl.fillRule || pl.fillRule === 'nonzero' } }),
+        el('option', { text: 'Even-Odd', attrs: { value: 'evenodd', selected: pl.fillRule === 'evenodd' } }),
+      );
+      const pCapSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ strokeCap: pCapSel.value as 'round' | 'butt' | 'square' }) } },
+        el('option', { text: 'Round Cap', attrs: { value: 'round', selected: !pl.strokeCap || pl.strokeCap === 'round' } }),
+        el('option', { text: 'Butt Cap', attrs: { value: 'butt', selected: pl.strokeCap === 'butt' } }),
+        el('option', { text: 'Square Cap', attrs: { value: 'square', selected: pl.strokeCap === 'square' } }),
+      );
+      const pJoinSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ strokeJoin: pJoinSel.value as 'round' | 'miter' | 'bevel' }) } },
+        el('option', { text: 'Round Join', attrs: { value: 'round', selected: !pl.strokeJoin || pl.strokeJoin === 'round' } }),
+        el('option', { text: 'Miter Join', attrs: { value: 'miter', selected: pl.strokeJoin === 'miter' } }),
+        el('option', { text: 'Bevel Join', attrs: { value: 'bevel', selected: pl.strokeJoin === 'bevel' } }),
+      );
+      const mkOpts = ['none', 'arrow', 'circle', 'diamond', 'bar'] as const;
+      const startMkSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ startMarker: startMkSel.value as CoverPathLayer['startMarker'] }) } },
+        ...mkOpts.map((m) => el('option', { text: m.toUpperCase(), attrs: { value: m, selected: (pl.startMarker ?? 'none') === m } })),
+      );
+      const endMkSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => pPatch({ endMarker: endMkSel.value as CoverPathLayer['endMarker'] }) } },
+        ...mkOpts.map((m) => el('option', { text: m.toUpperCase(), attrs: { value: m, selected: (pl.endMarker ?? 'none') === m } })),
+      );
+
       rightBody.append(
-        el('span', { className: 'bv-panel-title', text: `Vector Path (${selectedPathLayer.points.length} pts)` }),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${selectedPathLayer.strokeWidth}px)` }), el('input', {
-          attrs: { type: 'range', min: 1, max: 24, step: 1, value: selectedPathLayer.strokeWidth },
-          on: { change: (e) => mutateCover(actions, (c) => ({ ...c, pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, strokeWidth: Number((e.target as HTMLInputElement).value) } : p)) })) },
+        el('span', { className: 'bv-panel-title', text: `Vector Path (${pl.points.length} pts)` }),
+        el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          el('button', {
+            className: `bv-mini-btn${activeCanvasTool === 'direct' ? ' is-active bv-btn-primary' : ' bv-btn-primary'}`,
+            text: activeCanvasTool === 'direct' ? 'Editing Nodes (V to exit)' : 'Edit Nodes (A)',
+            attrs: { type: 'button' },
+            on: { click: () => setActiveCanvasTool(activeCanvasTool === 'direct' ? 'select' : 'direct') },
+          }),
+          el('button', {
+            className: 'bv-mini-btn',
+            text: 'Smooth',
+            attrs: { type: 'button' },
+            on: { click: () => pReplace((cur) => ({ ...cur, points: autoSmoothCatmullRom(cur.points.map((q) => ({ ...q, pointType: 'smooth' as const })), cur.closed, 0.28) })) },
+          }),
+          el('button', {
+            className: 'bv-mini-btn',
+            text: 'Simplify',
+            attrs: { type: 'button' },
+            on: { click: () => pReplace((cur) => simplifyPathLayer(cur, 1.4)) },
+          }),
+        ),
+        geomRow(b.cx, b.cy, b.width, pl.rotationDeg ?? 0, (p) => {
+          pReplace((cur) => {
+            const cb = computePathBounds(cur);
+            let next = cur;
+            if (p.xPct !== undefined || p.yPct !== undefined) {
+              next = translatePathLayer(next, (p.xPct ?? cb.cx) - cb.cx, (p.yPct ?? cb.cy) - cb.cy);
+            }
+            if (p.widthPct !== undefined) {
+              const nb = computePathBounds(next);
+              next = scalePathLayerToBounds(next, nb.cx - p.widthPct / 2, nb.top, p.widthPct, nb.height);
+            }
+            if (p.rotationDeg !== undefined) next = { ...next, rotationDeg: p.rotationDeg };
+            return next;
+          });
+        }),
+        el('label', { className: 'bv-check-row' }, el('input', {
+          className: 'bv-lever',
+          attrs: { type: 'checkbox', role: 'switch', checked: pl.closed },
+          on: { change: (e) => pPatch({ closed: (e.target as HTMLInputElement).checked }) },
+        }), el('span', { text: 'Closed Contour' })),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Mode' }), fillModeSel),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Rule' }), pRuleSel),
+        ),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill' }), el('input', { attrs: { type: 'color', value: pl.fillColor.startsWith('#') ? pl.fillColor : cover.accentColor }, on: { change: (e) => pPatch({ fillColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Grad End' }), el('input', { attrs: { type: 'color', value: pl.gradientEndColor || cover.backgroundColor }, on: { change: (e) => pPatch({ gradientEndColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke' }), el('input', { attrs: { type: 'color', value: pl.strokeColor || '#c7a97b' }, on: { change: (e) => pPatch({ strokeColor: (e.target as HTMLInputElement).value }) } })),
+        ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${pl.strokeWidth}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 32, step: 0.5, value: pl.strokeWidth },
+          on: { change: (e) => pPatch({ strokeWidth: Number((e.target as HTMLInputElement).value) }) },
         })),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedPathLayer.opacity * 100)}%)` }), el('input', {
-          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedPathLayer.opacity },
-          on: { change: (e) => mutateCover(actions, (c) => ({ ...c, pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, opacity: Number((e.target as HTMLInputElement).value) } : p)) })) },
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Dash Style' }), pDashSel),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Line Cap' }), pCapSel),
+        ),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Line Join' }), pJoinSel),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Blend Mode' }), el(
+            'select',
+            { className: 'bv-input', on: { change: (e) => pPatch({ blendMode: (e.target as HTMLSelectElement).value as CoverBlendMode }) } },
+            ...COVER_BLEND_MODES.map((m) => el('option', { text: m.label, attrs: { value: m.id, selected: (pl.blendMode ?? 'normal') === m.id } })),
+          )),
+        ),
+        ...(!pl.closed
+          ? [
+              el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+                el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Start Marker' }), startMkSel),
+                el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'End Marker' }), endMkSel),
+              ),
+            ]
+          : []),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(pl.opacity * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: pl.opacity },
+          on: { change: (e) => pPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
         })),
+        el('span', { className: 'bv-panel-title', text: 'Illustrator Path Actions', style: { marginTop: '6px' } }),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '5px' } },
+          el('button', { className: 'bv-mini-btn', text: 'Offset +3%', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => offsetPathLayer(cur, 3)) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Offset -3%', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => offsetPathLayer(cur, -3)) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Outline Stroke', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => outlineStrokeToPath(cur)) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Reverse Winding', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => reversePathDirection(cur)) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Flip H', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => flipPathLayer(cur, 'h')) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Flip V', attrs: { type: 'button' }, on: { click: () => pReplace((cur) => flipPathLayer(cur, 'v')) } }),
+        ),
       );
     } else if (activeSelectionKind === 'face-block' && activeFaceElementKey && cover.faceElements?.[activeFaceElementKey]) {
       const fk = activeFaceElementKey;

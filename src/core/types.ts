@@ -665,6 +665,16 @@ export type CoverBlendMode =
 export interface CoverPathPoint {
   xPct: number;
   yPct: number;
+  inXPct?: number;
+  inYPct?: number;
+  outXPct?: number;
+  outYPct?: number;
+  pointType?: 'corner' | 'smooth' | 'symmetric';
+}
+
+export interface CoverPathSubpath {
+  points: CoverPathPoint[];
+  closed: boolean;
 }
 
 export interface CoverPathLayer {
@@ -672,13 +682,27 @@ export interface CoverPathLayer {
   face: CoverFaceId;
   name: string;
   points: CoverPathPoint[];
+  subpaths?: CoverPathSubpath[];
   closed: boolean;
+  fillRule?: 'nonzero' | 'evenodd';
   strokeColor: string;
   strokeWidth: number;
+  strokeDash?: 'solid' | 'dashed' | 'dotted' | 'dash-dot' | 'long-dash';
+  strokeCap?: 'butt' | 'round' | 'square';
+  strokeJoin?: 'miter' | 'round' | 'bevel';
+  startMarker?: 'none' | 'arrow' | 'circle' | 'diamond' | 'bar';
+  endMarker?: 'none' | 'arrow' | 'circle' | 'diamond' | 'bar';
   fillColor: string;
+  gradientEndColor?: string;
+  gradientMode?: 'solid' | 'linear' | 'radial';
+  gradientAngle?: number;
+  shadowBlur?: number;
+  shadowColor?: string;
   opacity: number;
   blendMode?: CoverBlendMode;
   rotationDeg?: number;
+  flipX?: boolean;
+  flipY?: boolean;
   locked?: boolean;
   visible?: boolean;
   groupId?: string;
@@ -759,7 +783,13 @@ export type CoverShapeKind =
   | 'arch'
   | 'double-frame'
   | 'plaque'
-  | 'ribbon';
+  | 'ribbon'
+  | 'wave'
+  | 'crescent'
+  | 'cross'
+  | 'burst'
+  | 'shield'
+  | 'parallelogram';
 
 export interface CoverShapeLayer {
   id: string;
@@ -777,6 +807,9 @@ export interface CoverShapeLayer {
   strokeWidth: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
   cornerRadius: number;
+  starPoints?: number;
+  starInnerRatio?: number;
+  polygonSides?: number;
   rotationDeg: number;
   opacity: number;
   shadowBlur?: number;
@@ -864,6 +897,7 @@ export interface BookCoverConfig {
   showGrid?: boolean;
   gridSizePx?: number;
   showGuides?: boolean;
+  clipToBoard?: boolean;
   graphicLayers?: CoverGraphicLayer[];
   shapeLayers?: CoverShapeLayer[];
   textLayers?: CoverTextLayer[];

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quillvibe-offline-v3.3.9';
+const CACHE_NAME = 'quillvibe-offline-v3.4.0';
 const CORE_SHELL = ['/', '/course/', '/help/', '/manifest.webmanifest', '/logo.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {

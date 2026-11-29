@@ -2844,14 +2844,49 @@ body.is-col-resizing {
   align-items: stretch;
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65);
   border-radius: 3px;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--border-strong);
 }
 
 .bv-cover-board-face {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   user-select: none;
+}
+
+.bv-cover-board-face.is-pasteboard-mode {
+  outline: 1px solid rgba(199, 169, 123, 0.52);
+}
+
+.qv-face-backdrop-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.qv-face-art-surface {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  z-index: 5;
+}
+
+.qv-face-unclipped-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 520;
+}
+
+.qv-overhang-hit-proxy {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: transparent;
+  cursor: grab;
+  pointer-events: auto;
 }
 
 .bv-cover-board-face.is-asset-drop-target {
@@ -2867,7 +2902,7 @@ body.is-col-resizing {
 
 .bv-cover-back {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   padding: 36px 30px;
   display: flex;
   flex-direction: column;
@@ -2877,7 +2912,7 @@ body.is-col-resizing {
 
 .bv-cover-spine {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   width: 34px;
   display: flex;
   align-items: center;
@@ -2892,7 +2927,7 @@ body.is-col-resizing {
 
 .bv-cover-front {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   user-select: none;
 }
 
@@ -4334,7 +4369,7 @@ select.bv-select,
   gap: 10px;
   border-right: 1px dashed rgba(255, 255, 255, 0.18);
   border-left: 1px dashed rgba(255, 255, 255, 0.18);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .bv-cover-graphic-layer {
@@ -5151,6 +5186,7 @@ select.bv-select,
 }
 
 .qv-studio-stage-wrap {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5164,12 +5200,69 @@ select.bv-select,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 36px;
+  padding: 84px;
   display: flex;
   justify-content: center;
   align-items: flex-start;
   background-image: radial-gradient(var(--border-hairline) 1px, transparent 1px);
   background-size: 18px 18px;
+}
+
+.qv-vector-tool-dock {
+  position: absolute;
+  left: 12px;
+  top: 54px;
+  z-index: 560;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(17, 19, 24, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+}
+
+.qv-vector-tool-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qv-vector-tool-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.qv-vector-tool-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--accent-ivory);
+  color: var(--accent-ivory);
+}
+
+.qv-studio-stage-wrap[data-canvas-tool='hand'] .qv-studio-canvas-scroll {
+  cursor: grab;
+}
+
+.qv-studio-stage-wrap[data-canvas-tool='pen'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='curvature'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='pencil'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='line'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='rect-draw'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='ellipse-draw'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='poly-draw'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='eyedropper'] .qv-studio-canvas-scroll,
+.qv-studio-stage-wrap[data-canvas-tool='scissors'] .qv-studio-canvas-scroll {
+  cursor: crosshair;
 }
 
 .qv-studio-canvas-scroll.is-panning,

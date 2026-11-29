@@ -1,3 +1,9 @@
+import {
+  buildSvgPathD,
+  computePathBounds,
+  getInHandle,
+  getOutHandle,
+} from './cover-vector';
 import { resolveEffectiveFontCss } from './fonts';
 import { ensureAuthorIdentity } from './identity';
 import { getProjectWordCount, newId } from './manuscript';
@@ -415,27 +421,45 @@ export function createShapeLayer(
     'double-frame': 'Double Foil Frame',
     plaque: 'Notched Plaque',
     ribbon: 'Banner Ribbon',
+    wave: 'Editorial Wave',
+    crescent: 'Crescent Moon',
+    cross: 'Swiss Cross',
+    burst: 'Sunburst Seal',
+    shield: 'Heraldic Shield',
+    parallelogram: 'Angled Slash',
   };
   const isLine = shape === 'line';
   const isCircle = shape === 'circle';
   const isFrame = shape === 'frame' || shape === 'double-frame' || shape === 'arch' || shape === 'plaque';
   const isBadge = shape === 'badge' || shape === 'ribbon';
   const isArrow = shape === 'arrow';
-  const isStarOrPoly = shape === 'star' || shape === 'polygon' || shape === 'triangle' || shape === 'diamond' || shape === 'octagon';
+  const isStarOrPoly =
+    shape === 'star' ||
+    shape === 'polygon' ||
+    shape === 'triangle' ||
+    shape === 'diamond' ||
+    shape === 'octagon' ||
+    shape === 'crescent' ||
+    shape === 'cross' ||
+    shape === 'burst' ||
+    shape === 'shield';
   return {
     id: newId('csl'),
     face,
     name: names[shape],
     shape,
     xPct: 50,
-    yPct: isBadge ? 18 : 52,
-    widthPct: isFrame ? 84 : isCircle ? 26 : isLine ? 62 : isBadge ? 42 : isArrow ? 42 : isStarOrPoly ? 26 : 48,
-    heightPct: isFrame ? 86 : isCircle ? 18 : isLine ? 1.5 : isBadge ? 8 : isArrow ? 14 : isStarOrPoly ? 18 : 22,
+    yPct: isBadge ? 18 : shape === 'wave' ? 78 : 52,
+    widthPct: isFrame ? 84 : shape === 'wave' ? 100 : isCircle ? 26 : isLine ? 62 : isBadge ? 42 : isArrow ? 42 : isStarOrPoly ? 26 : 48,
+    heightPct: isFrame ? 86 : shape === 'wave' ? 28 : isCircle ? 18 : isLine ? 1.5 : isBadge ? 8 : isArrow ? 14 : isStarOrPoly ? 18 : 22,
     fillColor: isFrame || isLine ? 'transparent' : accentColor,
     strokeColor: accentColor,
     strokeWidth: isFrame || isLine ? 2 : 0,
     strokeDash: 'solid',
     cornerRadius: isCircle ? 999 : isBadge ? 999 : shape === 'rounded-rect' ? 14 : 0,
+    starPoints: shape === 'burst' ? 12 : shape === 'star' ? 5 : undefined,
+    starInnerRatio: shape === 'burst' ? 0.68 : shape === 'star' ? 0.42 : undefined,
+    polygonSides: shape === 'polygon' ? 6 : undefined,
     rotationDeg: 0,
     opacity: isFrame || isLine ? 0.9 : 0.35,
     visible: true,
@@ -1016,6 +1040,7 @@ export function ensureCoverDefaults(raw: BookCoverConfig, project?: BookProject)
     bgApplyScope: raw.bgApplyScope ?? 'all',
     bgSaturationPct: raw.bgSaturationPct ?? 100,
     bgVignettePct: raw.bgVignettePct ?? 0,
+    clipToBoard: raw.clipToBoard ?? true,
     showBarcodeBox: barcode.visible,
     barcode,
     faceElements,
@@ -1062,6 +1087,7 @@ export function defaultBookCover(project?: BookProject): BookCoverConfig {
     showGrid: false,
     gridSizePx: 4,
     showGuides: true,
+    clipToBoard: true,
     graphicLayers: [],
     shapeLayers: [],
     textLayers: [],
@@ -1163,6 +1189,49 @@ function canvasBlendOp(mode?: CoverBlendMode): GlobalCompositeOperation {
   return mode as GlobalCompositeOperation;
 }
 
+function drawPathMarkerCanvas(
+  ctx: CanvasRenderingContext2D,
+  kind: CoverPathLayer['startMarker'],
+  tipX: number,
+  tipY: number,
+  dirAngle: number,
+  strokeWidthPx: number,
+  color: string,
+): void {
+  if (!kind || kind === 'none') return;
+  const sz = Math.max(4, strokeWidthPx * 2.4);
+  ctx.save();
+  ctx.translate(tipX, tipY);
+  ctx.rotate(dirAngle);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  if (kind === 'arrow') {
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-sz * 1.4, -sz * 0.72);
+    ctx.lineTo(-sz * 1.05, 0);
+    ctx.lineTo(-sz * 1.4, sz * 0.72);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'circle') {
+    ctx.arc(0, 0, sz * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'diamond') {
+    ctx.moveTo(sz * 0.8, 0);
+    ctx.lineTo(0, -sz * 0.65);
+    ctx.lineTo(-sz * 0.8, 0);
+    ctx.lineTo(0, sz * 0.65);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'bar') {
+    ctx.lineWidth = Math.max(1.5, strokeWidthPx);
+    ctx.moveTo(0, -sz * 0.85);
+    ctx.lineTo(0, sz * 0.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPathLayersOnRect(
   ctx: CanvasRenderingContext2D,
   paths: CoverPathLayer[],
@@ -1175,27 +1244,126 @@ function drawPathLayersOnRect(
   const scaleFactor = boxW / 400;
   for (const p of ordered) {
     if (p.visible === false || p.points.length < 2) continue;
+    const b = computePathBounds(p);
+    const pivotX = ox + (b.cx / 100) * boxW;
+    const pivotY = oy + (b.cy / 100) * boxH;
+    const hasTransform = Boolean(p.rotationDeg) || Boolean(p.flipX) || Boolean(p.flipY);
+
     ctx.save();
     ctx.globalAlpha = Math.max(0.02, Math.min(1, p.opacity));
     ctx.globalCompositeOperation = canvasBlendOp(p.blendMode);
-    ctx.beginPath();
-    p.points.forEach((pt, idx) => {
-      const x = ox + (pt.xPct / 100) * boxW;
-      const y = oy + (pt.yPct / 100) * boxH;
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    if (p.closed) ctx.closePath();
-    if (p.fillColor && p.fillColor !== 'transparent') {
-      ctx.fillStyle = p.fillColor;
-      ctx.fill();
+    if (hasTransform) {
+      ctx.translate(pivotX, pivotY);
+      if (p.rotationDeg) ctx.rotate((p.rotationDeg * Math.PI) / 180);
+      if (p.flipX || p.flipY) ctx.scale(p.flipX ? -1 : 1, p.flipY ? -1 : 1);
+      ctx.translate(-pivotX, -pivotY);
     }
-    if (p.strokeWidth > 0 && p.strokeColor) {
+    if (p.shadowBlur && p.shadowBlur > 0) {
+      ctx.shadowColor = p.shadowColor || 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = p.shadowBlur;
+    }
+
+    const traceSubpath = (pts: CoverPathLayer['points'], closed: boolean) => {
+      if (pts.length === 0) return;
+      ctx.moveTo(ox + (pts[0].xPct / 100) * boxW, oy + (pts[0].yPct / 100) * boxH);
+      const segCount = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = pts[i];
+        const bPt = pts[(i + 1) % pts.length];
+        const outA = getOutHandle(a);
+        const inB = getInHandle(bPt);
+        const ax = ox + (a.xPct / 100) * boxW;
+        const ay = oy + (a.yPct / 100) * boxH;
+        const c1x = ox + (outA.xPct / 100) * boxW;
+        const c1y = oy + (outA.yPct / 100) * boxH;
+        const c2x = ox + (inB.xPct / 100) * boxW;
+        const c2y = oy + (inB.yPct / 100) * boxH;
+        const bx = ox + (bPt.xPct / 100) * boxW;
+        const by = oy + (bPt.yPct / 100) * boxH;
+        if (Math.hypot(c1x - ax, c1y - ay) > 0.05 || Math.hypot(c2x - bx, c2y - by) > 0.05) {
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+        } else if (i < pts.length - 1) {
+          ctx.lineTo(bx, by);
+        }
+      }
+      if (closed) ctx.closePath();
+    };
+
+    ctx.beginPath();
+    traceSubpath(p.points, p.closed);
+    if (p.subpaths) {
+      for (const sp of p.subpaths) traceSubpath(sp.points, sp.closed);
+    }
+
+    if (p.fillColor && p.fillColor !== 'transparent') {
+      const gx = ox + (b.cx / 100) * boxW;
+      const gy = oy + (b.cy / 100) * boxH;
+      const gw = Math.max(4, (b.width / 100) * boxW);
+      const gh = Math.max(4, (b.height / 100) * boxH);
+      if (p.gradientEndColor && p.gradientMode === 'radial') {
+        const rad = ctx.createRadialGradient(gx, gy, Math.min(gw, gh) * 0.05, gx, gy, Math.max(gw, gh) * 0.65);
+        rad.addColorStop(0, p.fillColor);
+        rad.addColorStop(1, p.gradientEndColor);
+        ctx.fillStyle = rad;
+      } else if (p.gradientEndColor && p.gradientMode === 'linear') {
+        const ang = ((p.gradientAngle ?? 135) * Math.PI) / 180;
+        const dx = Math.cos(ang) * (gw / 2);
+        const dy = Math.sin(ang) * (gh / 2);
+        const grad = ctx.createLinearGradient(gx - dx, gy - dy, gx + dx, gy + dy);
+        grad.addColorStop(0, p.fillColor);
+        grad.addColorStop(1, p.gradientEndColor);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = p.fillColor;
+      }
+      ctx.fill(p.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
+    }
+
+    const strokePx = p.strokeWidth > 0 ? Math.max(1, p.strokeWidth * scaleFactor) : 0;
+    if (strokePx > 0 && p.strokeColor && p.strokeColor !== 'transparent') {
       ctx.strokeStyle = p.strokeColor;
-      ctx.lineWidth = Math.max(1, p.strokeWidth * scaleFactor);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      ctx.lineWidth = strokePx;
+      ctx.lineCap = p.strokeCap ?? 'round';
+      ctx.lineJoin = p.strokeJoin ?? 'round';
+      if (p.strokeDash === 'dashed') ctx.setLineDash([8 * scaleFactor, 6 * scaleFactor]);
+      else if (p.strokeDash === 'dotted') ctx.setLineDash([2 * scaleFactor, 4 * scaleFactor]);
+      else if (p.strokeDash === 'dash-dot') ctx.setLineDash([9 * scaleFactor, 4 * scaleFactor, 2 * scaleFactor, 4 * scaleFactor]);
+      else if (p.strokeDash === 'long-dash') ctx.setLineDash([16 * scaleFactor, 6 * scaleFactor]);
       ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (!p.closed && p.points.length >= 2) {
+        const pStart = p.points[0];
+        const pStartNext = getOutHandle(pStart);
+        const startTangentX = Math.hypot(pStartNext.xPct - pStart.xPct, pStartNext.yPct - pStart.yPct) > 0.05 ? pStartNext.xPct : p.points[1].xPct;
+        const startTangentY = Math.hypot(pStartNext.xPct - pStart.xPct, pStartNext.yPct - pStart.yPct) > 0.05 ? pStartNext.yPct : p.points[1].yPct;
+        const angStart = Math.atan2((pStart.yPct - startTangentY) * boxH, (pStart.xPct - startTangentX) * boxW);
+        drawPathMarkerCanvas(
+          ctx,
+          p.startMarker,
+          ox + (pStart.xPct / 100) * boxW,
+          oy + (pStart.yPct / 100) * boxH,
+          angStart,
+          strokePx,
+          p.strokeColor,
+        );
+
+        const pEnd = p.points[p.points.length - 1];
+        const pEndIn = getInHandle(pEnd);
+        const pPrev = p.points[p.points.length - 2];
+        const endRefX = Math.hypot(pEndIn.xPct - pEnd.xPct, pEndIn.yPct - pEnd.yPct) > 0.05 ? pEndIn.xPct : pPrev.xPct;
+        const endRefY = Math.hypot(pEndIn.xPct - pEnd.xPct, pEndIn.yPct - pEnd.yPct) > 0.05 ? pEndIn.yPct : pPrev.yPct;
+        const angEnd = Math.atan2((pEnd.yPct - endRefY) * boxH, (pEnd.xPct - endRefX) * boxW);
+        drawPathMarkerCanvas(
+          ctx,
+          p.endMarker,
+          ox + (pEnd.xPct / 100) * boxW,
+          oy + (pEnd.yPct / 100) * boxH,
+          angEnd,
+          strokePx,
+          p.strokeColor,
+        );
+      }
     }
     ctx.restore();
   }
@@ -1214,7 +1382,7 @@ async function drawGraphicLayersOnRect(
     if (layer.visible === false) continue;
     const img = await loadImage(layer.dataUrl);
     if (!img) continue;
-    const targetW = (Math.max(5, Math.min(100, layer.widthPct)) / 100) * boxW;
+    const targetW = (Math.max(2, Math.min(300, layer.widthPct)) / 100) * boxW;
     const aspect = img.height / Math.max(1, img.width);
     const targetH = targetW * aspect;
     const cx = ox + (layer.xPct / 100) * boxW;
@@ -1315,12 +1483,13 @@ function traceShapePath(ctx: CanvasRenderingContext2D, s: CoverShapeLayer, w: nu
     ctx.lineTo(headStart, shaftH);
     ctx.lineTo(-hw, shaftH);
     ctx.closePath();
-  } else if (s.shape === 'star') {
-    const spikes = 5;
+  } else if (s.shape === 'star' || s.shape === 'burst') {
+    const spikes = s.shape === 'burst' ? Math.max(8, Math.min(24, s.starPoints ?? 12)) : Math.max(3, Math.min(16, s.starPoints ?? 5));
+    const innerR = s.shape === 'burst' ? (s.starInnerRatio ?? 0.68) : (s.starInnerRatio ?? 0.42);
     for (let i = 0; i < spikes * 2; i++) {
       const ang = (i * Math.PI) / spikes - Math.PI / 2;
-      const radX = i % 2 === 0 ? hw : hw * 0.42;
-      const radY = i % 2 === 0 ? hh : hh * 0.42;
+      const radX = i % 2 === 0 ? hw : hw * innerR;
+      const radY = i % 2 === 0 ? hh : hh * innerR;
       const px = Math.cos(ang) * radX;
       const py = Math.sin(ang) * radY;
       if (i === 0) ctx.moveTo(px, py);
@@ -1328,7 +1497,7 @@ function traceShapePath(ctx: CanvasRenderingContext2D, s: CoverShapeLayer, w: nu
     }
     ctx.closePath();
   } else if (s.shape === 'polygon') {
-    const sides = 6;
+    const sides = Math.max(3, Math.min(16, s.polygonSides ?? 6));
     for (let i = 0; i < sides; i++) {
       const ang = (i * Math.PI * 2) / sides - Math.PI / 2;
       const px = Math.cos(ang) * hw;
@@ -1336,6 +1505,49 @@ function traceShapePath(ctx: CanvasRenderingContext2D, s: CoverShapeLayer, w: nu
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
+    ctx.closePath();
+  } else if (s.shape === 'parallelogram') {
+    const sk = hw * 0.32;
+    ctx.moveTo(-hw + sk, -hh);
+    ctx.lineTo(hw, -hh);
+    ctx.lineTo(hw - sk, hh);
+    ctx.lineTo(-hw, hh);
+    ctx.closePath();
+  } else if (s.shape === 'cross') {
+    const aw = hw * 0.34;
+    const ah = hh * 0.34;
+    ctx.moveTo(-aw, -hh);
+    ctx.lineTo(aw, -hh);
+    ctx.lineTo(aw, -ah);
+    ctx.lineTo(hw, -ah);
+    ctx.lineTo(hw, ah);
+    ctx.lineTo(aw, ah);
+    ctx.lineTo(aw, hh);
+    ctx.lineTo(-aw, hh);
+    ctx.lineTo(-aw, ah);
+    ctx.lineTo(-hw, ah);
+    ctx.lineTo(-hw, -ah);
+    ctx.lineTo(-aw, -ah);
+    ctx.closePath();
+  } else if (s.shape === 'shield') {
+    ctx.moveTo(-hw, -hh);
+    ctx.lineTo(hw, -hh);
+    ctx.lineTo(hw, hh * 0.08);
+    ctx.bezierCurveTo(hw, hh * 0.58, hw * 0.55, hh * 0.85, 0, hh);
+    ctx.bezierCurveTo(-hw * 0.55, hh * 0.85, -hw, hh * 0.58, -hw, hh * 0.08);
+    ctx.closePath();
+  } else if (s.shape === 'wave') {
+    const amp = hh * 0.46;
+    const topY = -hh + amp;
+    ctx.moveTo(-hw, hh);
+    ctx.lineTo(-hw, topY);
+    ctx.bezierCurveTo(-hw * 0.45, -hh - amp * 0.45, -hw * 0.4, -hh + amp * 1.4, 0, topY);
+    ctx.bezierCurveTo(hw * 0.4, -hh - amp * 0.5, hw * 0.45, -hh + amp * 1.5, hw, topY);
+    ctx.lineTo(hw, hh);
+    ctx.closePath();
+  } else if (s.shape === 'crescent') {
+    ctx.ellipse(0, 0, hw, hh, 0, -Math.PI * 0.42, Math.PI * 1.23, false);
+    ctx.ellipse(hw * 0.34, -hh * 0.1, hw * 0.72, hh * 0.72, 0, Math.PI * 1.23, -Math.PI * 0.42, true);
     ctx.closePath();
   } else {
     const r = Math.min(s.cornerRadius || 0, hw, hh);
@@ -1568,7 +1780,7 @@ async function paintFrontFaceOnContext(
   oy: number,
   widthPx: number,
   heightPx: number,
-  options: { transparentBackground?: boolean } = {},
+  options: { transparentBackground?: boolean; outerClip?: { x: number; w: number } } = {},
 ): Promise<void> {
   const cover = ensureCoverDefaults(project.cover ?? defaultBookCover(project), project);
   const identity = ensureAuthorIdentity(project);
@@ -1580,9 +1792,13 @@ async function paintFrontFaceOnContext(
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(ox, oy, widthPx, heightPx);
+  ctx.rect(options.outerClip ? options.outerClip.x : ox, oy, options.outerClip ? options.outerClip.w : widthPx, heightPx);
   ctx.clip();
 
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ox, oy, widthPx, heightPx);
+  ctx.clip();
   await paintFaceBackdropOnContext(
     ctx,
     cover,
@@ -1593,6 +1809,7 @@ async function paintFrontFaceOnContext(
     heightPx,
     Boolean(options.transparentBackground),
   );
+  ctx.restore();
 
   const pad = Math.round(widthPx * 0.075);
   ctx.strokeStyle = cover.accentColor;
@@ -1812,16 +2029,44 @@ function svgShapeMarkup(s: CoverShapeLayer, boxW: number, boxH: number): string 
     const pts = `${(-hw + n).toFixed(1)},${(-hh).toFixed(1)} ${(hw - n).toFixed(1)},${(-hh).toFixed(1)} ${hw.toFixed(1)},${(-hh + n).toFixed(1)} ${hw.toFixed(1)},${(hh - n).toFixed(1)} ${(hw - n).toFixed(1)},${hh.toFixed(1)} ${(-hw + n).toFixed(1)},${hh.toFixed(1)} ${(-hw).toFixed(1)},${(hh - n).toFixed(1)} ${(-hw).toFixed(1)},${(-hh + n).toFixed(1)}`;
     return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
   }
-  if (s.shape === 'star' || s.shape === 'polygon') {
+  if (s.shape === 'star' || s.shape === 'burst' || s.shape === 'polygon') {
     const pts: string[] = [];
-    const total = s.shape === 'star' ? 10 : 6;
+    const isPoly = s.shape === 'polygon';
+    const spikes = isPoly ? Math.max(3, Math.min(16, s.polygonSides ?? 6)) : s.shape === 'burst' ? Math.max(8, Math.min(24, s.starPoints ?? 12)) : Math.max(3, Math.min(16, s.starPoints ?? 5));
+    const total = isPoly ? spikes : spikes * 2;
+    const innerR = s.shape === 'burst' ? (s.starInnerRatio ?? 0.68) : (s.starInnerRatio ?? 0.42);
     for (let i = 0; i < total; i++) {
       const ang = (i * Math.PI * 2) / total - Math.PI / 2;
-      const rx = s.shape === 'star' && i % 2 === 1 ? hw * 0.42 : hw;
-      const ry = s.shape === 'star' && i % 2 === 1 ? hh * 0.42 : hh;
+      const rx = !isPoly && i % 2 === 1 ? hw * innerR : hw;
+      const ry = !isPoly && i % 2 === 1 ? hh * innerR : hh;
       pts.push(`${(Math.cos(ang) * rx).toFixed(1)},${(Math.sin(ang) * ry).toFixed(1)}`);
     }
     return `<polygon transform="${tf}" points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'parallelogram') {
+    const sk = hw * 0.32;
+    const pts = `${(-hw + sk).toFixed(1)},${(-hh).toFixed(1)} ${hw.toFixed(1)},${(-hh).toFixed(1)} ${(hw - sk).toFixed(1)},${hh.toFixed(1)} ${(-hw).toFixed(1)},${hh.toFixed(1)}`;
+    return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'cross') {
+    const aw = (hw * 0.34).toFixed(1);
+    const ah = (hh * 0.34).toFixed(1);
+    const pts = `-${aw},${(-hh).toFixed(1)} ${aw},${(-hh).toFixed(1)} ${aw},-${ah} ${hw.toFixed(1)},-${ah} ${hw.toFixed(1)},${ah} ${aw},${ah} ${aw},${hh.toFixed(1)} -${aw},${hh.toFixed(1)} -${aw},${ah} ${(-hw).toFixed(1)},${ah} ${(-hw).toFixed(1)},-${ah} -${aw},-${ah}`;
+    return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'shield') {
+    const d = `M ${(-hw).toFixed(1)},${(-hh).toFixed(1)} L ${hw.toFixed(1)},${(-hh).toFixed(1)} L ${hw.toFixed(1)},${(hh * 0.08).toFixed(1)} C ${hw.toFixed(1)},${(hh * 0.58).toFixed(1)} ${(hw * 0.55).toFixed(1)},${(hh * 0.85).toFixed(1)} 0,${hh.toFixed(1)} C ${(-hw * 0.55).toFixed(1)},${(hh * 0.85).toFixed(1)} ${(-hw).toFixed(1)},${(hh * 0.58).toFixed(1)} ${(-hw).toFixed(1)},${(hh * 0.08).toFixed(1)} Z`;
+    return `<path transform="${tf}" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'wave') {
+    const amp = hh * 0.46;
+    const topY = -hh + amp;
+    const d = `M ${(-hw).toFixed(1)},${hh.toFixed(1)} L ${(-hw).toFixed(1)},${topY.toFixed(1)} C ${(-hw * 0.45).toFixed(1)},${(-hh - amp * 0.45).toFixed(1)} ${(-hw * 0.4).toFixed(1)},${(-hh + amp * 1.4).toFixed(1)} 0,${topY.toFixed(1)} C ${(hw * 0.4).toFixed(1)},${(-hh - amp * 0.5).toFixed(1)} ${(hw * 0.45).toFixed(1)},${(-hh + amp * 1.5).toFixed(1)} ${hw.toFixed(1)},${topY.toFixed(1)} L ${hw.toFixed(1)},${hh.toFixed(1)} Z`;
+    return `<path transform="${tf}" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'crescent') {
+    const d = `M ${(hw * 0.25).toFixed(1)},${(-hh * 0.96).toFixed(1)} A ${hw.toFixed(1)},${hh.toFixed(1)} 0 1 0 ${(hw * 0.65).toFixed(1)},${(hh * 0.72).toFixed(1)} A ${(hw * 0.74).toFixed(1)},${(hh * 0.74).toFixed(1)} 0 1 1 ${(hw * 0.25).toFixed(1)},${(-hh * 0.96).toFixed(1)} Z`;
+    return `<path transform="${tf}" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
   }
   const rx = s.shape === 'arch' ? hw.toFixed(1) : Math.min(s.cornerRadius || 0, hw, hh);
   return `<rect transform="${tf}" x="${(-hw).toFixed(1)}" y="${(-hh).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
@@ -1866,7 +2111,7 @@ export function renderCoverToVectorSvg(
     .filter((g) => g.face === 'front' && g.visible !== false)
     .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))
     .map((g) => {
-      const w = (Math.max(5, Math.min(100, g.widthPct)) / 100) * widthPx;
+      const w = (Math.max(2, Math.min(300, g.widthPct)) / 100) * widthPx;
       const cx = (g.xPct / 100) * widthPx;
       const cy = (g.yPct / 100) * heightPx;
       const sx = g.flipX ? -1 : 1;
@@ -1921,14 +2166,33 @@ export function renderCoverToVectorSvg(
   const pathsMarkup = [...(cover.pathLayers ?? [])]
     .filter((p) => p.face === 'front' && p.visible !== false && p.points.length >= 2)
     .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))
-    .map((p) => {
-      const cmds = p.points
-        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${((pt.xPct / 100) * widthPx).toFixed(1)} ${((pt.yPct / 100) * heightPx).toFixed(1)}`)
-        .join(' ');
-      const d = p.closed ? `${cmds} Z` : cmds;
-      const fill = p.fillColor && p.fillColor !== 'transparent' ? escapeXml(p.fillColor) : 'none';
+    .map((p, idx) => {
+      const d = buildSvgPathD(p.points, p.closed, p.subpaths, widthPx, heightPx, 0, 0);
+      const b = computePathBounds(p);
+      const cxPx = ((b.cx / 100) * widthPx).toFixed(1);
+      const cyPx = ((b.cy / 100) * heightPx).toFixed(1);
+      let fill = p.fillColor && p.fillColor !== 'transparent' ? escapeXml(p.fillColor) : 'none';
+      if (fill !== 'none' && p.gradientEndColor && p.gradientMode && p.gradientMode !== 'solid') {
+        const gid = `qvPathGrad_${idx}`;
+        if (p.gradientMode === 'radial') {
+          defs.push(`<radialGradient id="${gid}" cx="50%" cy="50%" r="60%"><stop offset="0%" stop-color="${escapeXml(p.fillColor)}" /><stop offset="100%" stop-color="${escapeXml(p.gradientEndColor)}" /></radialGradient>`);
+        } else {
+          defs.push(`<linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${escapeXml(p.fillColor)}" /><stop offset="100%" stop-color="${escapeXml(p.gradientEndColor)}" /></linearGradient>`);
+        }
+        fill = `url(#${gid})`;
+      }
       const stroke = p.strokeWidth > 0 && p.strokeColor ? escapeXml(p.strokeColor) : 'none';
       const sw = p.strokeWidth > 0 ? (p.strokeWidth * scaleFactor).toFixed(1) : '0';
+      const dashMap: Record<string, string> = {
+        dashed: `${8 * scaleFactor} ${6 * scaleFactor}`,
+        dotted: `${2 * scaleFactor} ${4 * scaleFactor}`,
+        'dash-dot': `${9 * scaleFactor} ${4 * scaleFactor} ${2 * scaleFactor} ${4 * scaleFactor}`,
+        'long-dash': `${16 * scaleFactor} ${6 * scaleFactor}`,
+      };
+      const dashAttr = p.strokeDash && dashMap[p.strokeDash] ? ` stroke-dasharray="${dashMap[p.strokeDash]}"` : '';
+      const safeCap = p.strokeCap === 'butt' || p.strokeCap === 'square' ? p.strokeCap : 'round';
+      const safeJoin = p.strokeJoin === 'miter' || p.strokeJoin === 'bevel' ? p.strokeJoin : 'round';
+      const safeRule = p.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
       const safeBlendModes = new Set([
         'multiply',
         'screen',
@@ -1945,7 +2209,11 @@ export function renderCoverToVectorSvg(
         'luminosity',
       ]);
       const blendStyle = p.blendMode && safeBlendModes.has(p.blendMode) ? ` style="mix-blend-mode:${p.blendMode}"` : '';
-      return `<path d="${escapeXml(d)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${Number(sw) || 0}" stroke-linecap="round" stroke-linejoin="round" opacity="${Math.max(0, Math.min(1, Number(p.opacity ?? 1)))}"${blendStyle} />`;
+      const needsTf = Boolean(p.rotationDeg) || Boolean(p.flipX) || Boolean(p.flipY);
+      const tf = needsTf
+        ? ` transform="translate(${cxPx}, ${cyPx}) rotate(${Number(p.rotationDeg) || 0}) scale(${p.flipX ? -1 : 1}, ${p.flipY ? -1 : 1}) translate(-${cxPx}, -${cyPx})"`
+        : '';
+      return `<path${tf} d="${escapeXml(d)}" fill="${fill}" fill-rule="${safeRule}" stroke="${stroke}" stroke-width="${Number(sw) || 0}" stroke-linecap="${safeCap}" stroke-linejoin="${safeJoin}"${dashAttr} opacity="${Math.max(0, Math.min(1, Number(p.opacity ?? 1)))}"${blendStyle} />`;
     })
     .join('\n  ');
 
@@ -2046,10 +2314,10 @@ export async function renderFullWrapToPngDataUrl(
     ctx.restore();
   }
 
-  // Back face vector/graphic/text layers
+  // Back face vector/graphic/text layers (full-wrap clipped so elements can bridge back/spine/front seams)
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, faceW, faceH);
+  ctx.rect(0, 0, totalW, faceH);
   ctx.clip();
   drawShapeLayersOnRect(ctx, (cover.shapeLayers ?? []).filter((l) => l.face === 'back'), 0, 0, faceW, faceH);
   await drawGraphicLayersOnRect(ctx, (cover.graphicLayers ?? []).filter((l) => l.face === 'back'), 0, 0, faceW, faceH);
@@ -2151,10 +2419,10 @@ export async function renderFullWrapToPngDataUrl(
   }
   ctx.restore();
 
-  // Spine layers & text
+  // Spine layers & text (full-wrap clipped for seam-bridging elements)
   ctx.save();
   ctx.beginPath();
-  ctx.rect(faceW, 0, spineW, faceH);
+  ctx.rect(0, 0, totalW, faceH);
   ctx.clip();
   drawShapeLayersOnRect(ctx, (cover.shapeLayers ?? []).filter((l) => l.face === 'spine'), faceW, 0, spineW, faceH);
   await drawGraphicLayersOnRect(ctx, (cover.graphicLayers ?? []).filter((l) => l.face === 'spine'), faceW, 0, spineW, faceH);
@@ -2174,9 +2442,10 @@ export async function renderFullWrapToPngDataUrl(
   }
   ctx.restore();
 
-  // Front face
+  // Front face (clipped to full wrap width so overhanging front elements bridge seams)
   await paintFrontFaceOnContext(ctx, project, faceW + spineW, 0, faceW, faceH, {
     transparentBackground: Boolean(cover.bgImageSpanWrap && cover.backgroundImageDataUrl),
+    outerClip: { x: 0, w: totalW },
   });
 
   // Trim seam hairlines

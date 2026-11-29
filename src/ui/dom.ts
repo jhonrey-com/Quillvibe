@@ -114,7 +114,19 @@ export type IconName =
   | 'frame-box'
   | 'layout-auto'
   | 'sync'
-  | 'filter';
+  | 'filter'
+  | 'pen-tool'
+  | 'direct-select'
+  | 'curvature-tool'
+  | 'pencil-tool'
+  | 'line-tool'
+  | 'eyedropper'
+  | 'scissors'
+  | 'path-unite'
+  | 'path-subtract'
+  | 'path-intersect'
+  | 'path-exclude'
+  | 'trim-clip';
 
 type ChildInput = Node | string | number | null | undefined | false;
 
@@ -823,6 +835,66 @@ const ICON_PATHS: Record<IconName, string[]> = {
   ],
   filter: [
     'M3 5h18l-7 8v6l-4-2v-4L3 5z',
+  ],
+  'pen-tool': [
+    'M12 19l7-7 3 3-7 7-3-3z',
+    'M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z',
+    'M2 2l7.586 7.586',
+    'M11 11m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+  ],
+  'direct-select': [
+    'M4 3l14 7.5-6.2 1.8L9 19L4 3z',
+    'M14.5 14.5L19 19',
+    'M18 18h3v3h-3z',
+  ],
+  'curvature-tool': [
+    'M4 18C4 10 10 6 20 6',
+    'M10 18h8',
+    'M4 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+    'M12 9.5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+    'M20 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+  ],
+  'pencil-tool': [
+    'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z',
+    'M15 5l4 4',
+  ],
+  'line-tool': [
+    'M4 20L20 4',
+    'M4 20m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0',
+    'M20 4m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0',
+  ],
+  eyedropper: [
+    'M14.5 5.5l4 4',
+    'M18.5 3.5a2.12 2.12 0 0 1 3 3l-2.5 2.5-4-4L18.5 3.5z',
+    'M15 8l-9 9-2.5 3.5L7 18l9-9',
+  ],
+  scissors: [
+    'M6 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
+    'M6 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
+    'M8.1 8.1L20 20',
+    'M8.1 15.9L20 4',
+  ],
+  'path-unite': [
+    'M4 4h10v10H4z',
+    'M10 10h10v10H10z',
+  ],
+  'path-subtract': [
+    'M4 4h11v11H4z',
+    'M13 13h7v7h-7z',
+    'M10 10h5',
+  ],
+  'path-intersect': [
+    'M4 4h10v10H4z',
+    'M10 10h10v10H10z',
+    'M10 10h4v4h-4z',
+  ],
+  'path-exclude': [
+    'M3 4h11v11H3z',
+    'M10 9h11v11H10z',
+  ],
+  'trim-clip': [
+    'M6 2v14a2 2 0 0 0 2 2h14',
+    'M2 6h14a2 2 0 0 1 2 2v14',
   ],
 };
 

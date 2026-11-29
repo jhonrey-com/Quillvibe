@@ -19,6 +19,11 @@ OUTDATED_WARNING = """\
 """
 
 HIGHLIGHT_OVERRIDES: dict[str, List[str]] = {
+    "v3.4.0": [
+        "Added free pasteboard placement in Book Cover Studio so typography, shapes, ornaments, uploaded graphics, barcodes, and vector paths drag, resize, and extend past cover borders (`-120%` to `220%`), with a toggleable Trim View boundary clip and continuous cross-seam Full Wrap PNG export.",
+        "Added a floating vector tool dock (`Select V`, `Direct Node A`, `Pen P`, `Curvature C`, `Pencil N`, `Line \\`, `Rectangle M`, `Ellipse L`, `Star/Polygon Y`, `Scissors K`, `Eyedropper I`, `Hand H`) across both web and desktop builds.",
+        "Added Cubic Bézier path editing with tangent handles, de Casteljau subdivision, Catmull-Rom smoothing, freehand stroke fitting, path splitting and joining, stroke outlining, shape-to-path conversion, six new editorial shapes, and 2D Pathfinder boolean operations (`Unite`, `Minus Front`, `Intersect`, `Exclude`).",
+    ],
     "v3.3.9": [
         "Updated Book Cover Studio with per-face Backdrop and Photo FX (Front, Spine, Back, or All), blank-canvas and decorative shape/symbol templates, full layer drag-reordering, movable and customizable back-cover ISBN/QR code layers, artboard boundary clamping, drag-and-drop typography/shapes/ornaments/uploaded graphics, an icon selection toolbar with right-click actions and marquee box selection, right-side hover tooltips, and removal of the Jacket tab.",
         "Added configurable page-number start page and placement options (Bottom Center, Bottom Outer, Bottom Left, Bottom Right, Top Outer, and Hidden) in Book Interior Typesetting across live preview, EPUB, PDF, and DOCX exports, and fixed Publish & Author Seal scroll container layout.",

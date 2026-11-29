@@ -39,6 +39,7 @@ export type IconName =
   | 'check'
   | 'chevron-right'
   | 'chevron-down'
+  | 'arrow-left'
   | 'printer'
   | 'download'
   | 'image'
@@ -441,6 +442,7 @@ const ICON_PATHS: Record<IconName, string[]> = {
   check: ['M20 6L9 17l-5-5'],
   'chevron-right': ['M9 18l6-6-6-6'],
   'chevron-down': ['M6 9l6 6 6-6'],
+  'arrow-left': ['M19 12H5', 'M12 19l-7-7 7-7'],
   printer: [
     'M6 9V2h12v7',
     'M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2',

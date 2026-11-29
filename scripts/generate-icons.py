@@ -210,6 +210,131 @@ def encode_png(size: int, rgba: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
+def encode_bmp_24(width: int, height: int, rgb_top_down: bytes) -> bytes:
+    """Encode 24-bit uncompressed BGR bottom-up Windows BMP for NSIS MUI2."""
+    row_bytes = width * 3
+    pad = (4 - (row_bytes % 4)) % 4
+    stride = row_bytes + pad
+    pixel_size = stride * height
+    file_size = 54 + pixel_size
+
+    header = struct.pack(
+        "<2sIHHI",
+        b"BM",
+        file_size,
+        0,
+        0,
+        54,
+    )
+    dib = struct.pack(
+        "<IIIHHIIIIII",
+        40,
+        width,
+        height,
+        1,
+        24,
+        0,
+        pixel_size,
+        2835,
+        2835,
+        0,
+        0,
+    )
+    out = bytearray(header + dib)
+    pad_bytes = b"\x00" * pad
+    for y in range(height - 1, -1, -1):
+        base = y * row_bytes
+        for x in range(width):
+            i = base + x * 3
+            r, g, b = rgb_top_down[i], rgb_top_down[i + 1], rgb_top_down[i + 2]
+            out.append(b)
+            out.append(g)
+            out.append(r)
+        if pad:
+            out.extend(pad_bytes)
+    return bytes(out)
+
+
+def render_nsis_bitmap(
+    width: int,
+    height: int,
+    *,
+    is_header: bool,
+    accent: tuple[float, float, float],
+    top_bg: tuple[float, float, float],
+    bot_bg: tuple[float, float, float],
+) -> bytes:
+    """Render an Adobe-style dark editorial bitmap using the crisp supersampled Quillvibe emblem."""
+    buf = bytearray(width * height * 3)
+    logo_size = 40.0 if is_header else 96.0
+    logo_cx = width - 32.0 if is_header else width * 0.5
+    logo_cy = height * 0.48 if is_header else 108.0
+    glow_r = 26.0 if is_header else 66.0
+
+    for y in range(height):
+        ty = y / max(1, height - 1)
+        bg_r = top_bg[0] * (1.0 - ty) + bot_bg[0] * ty
+        bg_g = top_bg[1] * (1.0 - ty) + bot_bg[1] * ty
+        bg_b = top_bg[2] * (1.0 - ty) + bot_bg[2] * ty
+
+        for x in range(width):
+            r, g, b = bg_r, bg_g, bg_b
+
+            # Subtle drafting grid lines every 18px (clean architectural texture, no clutter)
+            if not is_header and ((x % 24 == 0) or (y % 24 == 0)):
+                r = r * 0.96 + 255.0 * 0.04
+                g = g * 0.96 + 255.0 * 0.04
+                b = b * 0.96 + 255.0 * 0.04
+
+            # Soft radial keylight centered behind the emblem
+            dx = x + 0.5 - logo_cx
+            dy = y + 0.5 - logo_cy
+            dist = math.sqrt(dx * dx + dy * dy)
+            if dist < glow_r:
+                falloff = (1.0 - dist / glow_r) ** 2 * 0.14
+                r = r * (1.0 - falloff) + accent[0] * falloff
+                g = g * (1.0 - falloff) + accent[1] * falloff
+                b = b * (1.0 - falloff) + accent[2] * falloff
+
+            # Crisp accent rules matching dark creative-suite installers
+            if is_header and y >= height - 2:
+                r, g, b = accent
+            elif not is_header and x >= width - 2:
+                r, g, b = accent
+            elif not is_header and (y == 206 and 28 <= x <= width - 28):
+                r = r * 0.65 + accent[0] * 0.35
+                g = g * 0.65 + accent[1] * 0.35
+                b = b * 0.65 + accent[2] * 0.35
+
+            # Composite real supersampled Quillvibe open-folio & gold quill emblem
+            if abs(dx) <= logo_size * 0.65 and abs(dy) <= logo_size * 0.65:
+                acc_r = acc_g = acc_b = acc_a = 0.0
+                for sy in range(2):
+                    ny = ((y + (sy + 0.5) * 0.5) - logo_cy) / logo_size
+                    for sx in range(2):
+                        nx = ((x + (sx + 0.5) * 0.5) - logo_cx) / logo_size
+                        sr, sg, sb, sa_255 = sample_logo_pixel(nx, ny, logo_size)
+                        sa = sa_255 / 255.0
+                        acc_r += sr * sa
+                        acc_g += sg * sa
+                        acc_b += sb * sa
+                        acc_a += sa
+                alpha = min(1.0, acc_a / 4.0)
+                if alpha > 0.002 and acc_a > 0.0:
+                    lr = acc_r / acc_a
+                    lg = acc_g / acc_a
+                    lb = acc_b / acc_a
+                    r = lr * alpha + r * (1.0 - alpha)
+                    g = lg * alpha + g * (1.0 - alpha)
+                    b = lb * alpha + b * (1.0 - alpha)
+
+            idx = (y * width + x) * 3
+            buf[idx] = int(max(0, min(255, round(r))))
+            buf[idx + 1] = int(max(0, min(255, round(g))))
+            buf[idx + 2] = int(max(0, min(255, round(b))))
+    return encode_bmp_24(width, height, bytes(buf))
+
+
 def encode_multi_ico(images: list[tuple[int, bytes]]) -> bytes:
     count = len(images)
     header = struct.pack("<HHH", 0, 1, count)
@@ -232,19 +357,69 @@ def encode_icns(chunks: list[tuple[bytes, bytes]]) -> bytes:
     return struct.pack(">4sI", b"icns", 8 + len(body)) + bytes(body)
 
 
-def main() -> None:
-    png_16 = encode_png(16, render_icon_rgba(16))
-    png_32 = encode_png(32, render_icon_rgba(32))
-    png_48 = encode_png(48, render_icon_rgba(48))
-    png_128 = encode_png(128, render_icon_rgba(128))
-    png_256 = encode_png(256, render_icon_rgba(256))
-    png_512 = encode_png(512, render_icon_rgba(512))
-    ico_bytes = encode_multi_ico([(16, png_16), (32, png_32), (48, png_48), (256, png_256)])
-    icns_bytes = encode_icns([(b"ic07", png_128), (b"ic08", png_256), (b"ic09", png_512)])
+import sys
 
-    for target_dir, files in [
+
+def main() -> None:
+    bmp_only = "--bmp-only" in sys.argv[1:]
+    if not bmp_only:
+        png_16 = encode_png(16, render_icon_rgba(16))
+        png_32 = encode_png(32, render_icon_rgba(32))
+        png_48 = encode_png(48, render_icon_rgba(48))
+        png_128 = encode_png(128, render_icon_rgba(128))
+        png_256 = encode_png(256, render_icon_rgba(256))
+        png_512 = encode_png(512, render_icon_rgba(512))
+        ico_bytes = encode_multi_ico([(16, png_16), (32, png_32), (48, png_48), (256, png_256)])
+        icns_bytes = encode_icns([(b"ic07", png_128), (b"ic08", png_256), (b"ic09", png_512)])
+    else:
+        png_32 = png_128 = png_256 = png_512 = ico_bytes = icns_bytes = b""
+
+    nsis_sidebar = render_nsis_bitmap(
+        164,
+        314,
+        is_header=False,
+        accent=(199.0, 169.0, 123.0),
+        top_bg=(11.0, 13.0, 18.0),
+        bot_bg=(20.0, 25.0, 37.0),
+    )
+    nsis_header = render_nsis_bitmap(
+        150,
+        57,
+        is_header=True,
+        accent=(199.0, 169.0, 123.0),
+        top_bg=(11.0, 13.0, 18.0),
+        bot_bg=(18.0, 22.0, 32.0),
+    )
+    nsis_uninst_sidebar = render_nsis_bitmap(
+        164,
+        314,
+        is_header=False,
+        accent=(196.0, 124.0, 100.0),
+        top_bg=(12.0, 13.0, 17.0),
+        bot_bg=(25.0, 18.0, 21.0),
+    )
+    nsis_uninst_header = render_nsis_bitmap(
+        150,
+        57,
+        is_header=True,
+        accent=(196.0, 124.0, 100.0),
+        top_bg=(12.0, 13.0, 17.0),
+        bot_bg=(22.0, 17.0, 20.0),
+    )
+
+    targets: list[tuple[str, list[tuple[str, bytes]]]] = [
         (
             ICONS_DIR,
+            [
+                ("nsis-sidebar.bmp", nsis_sidebar),
+                ("nsis-header.bmp", nsis_header),
+                ("nsis-uninstaller-sidebar.bmp", nsis_uninst_sidebar),
+                ("nsis-uninstaller-header.bmp", nsis_uninst_header),
+            ],
+        ),
+    ]
+    if not bmp_only:
+        targets[0][1].extend(
             [
                 ("32x32.png", png_32),
                 ("128x128.png", png_128),
@@ -252,15 +427,16 @@ def main() -> None:
                 ("icon.png", png_512),
                 ("icon.ico", ico_bytes),
                 ("icon.icns", icns_bytes),
-            ],
-        ),
-        (PUBLIC_DIR, [("favicon.ico", ico_bytes)]),
-        (ASSETS_DIR, [("quillvibe-icon-512.png", png_512)]),
-    ]:
+            ]
+        )
+        targets.append((PUBLIC_DIR, [("favicon.ico", ico_bytes)]))
+        targets.append((ASSETS_DIR, [("quillvibe-icon-512.png", png_512)]))
+
+    for target_dir, files in targets:
         for name, data in files:
             with open(os.path.join(target_dir, name), "wb") as fh:
                 fh.write(data)
-    print(f"Generated transparent boxless Quillvibe icons in {ICONS_DIR}, {PUBLIC_DIR}, and {ASSETS_DIR}")
+    print(f"Generated NSIS BMPs{' and app icons' if not bmp_only else ''} in {ICONS_DIR}")
 
 
 if __name__ == "__main__":

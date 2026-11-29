@@ -5025,47 +5025,64 @@ select.bv-select,
 
 .qv-template-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .qv-template-swatch {
   border: 1px solid var(--border-hairline);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--bg-surface);
-  padding: 7px;
+  padding: 6px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 7px;
-  text-align: left;
+  gap: 6px;
+  text-align: center;
   font-size: 11px;
   color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease, background-color 140ms ease;
+}
+
+.qv-template-swatch:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
 }
 
 .qv-template-swatch.is-active {
   border-color: var(--accent-ivory);
   background: var(--bg-elevated);
+  box-shadow: 0 0 0 1px var(--accent-ivory);
 }
 
 .qv-swatch-chip {
-  width: 18px;
-  height: 24px;
-  border-radius: 3px;
-  border: 1.5px solid;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 4px;
+  border: 1px solid;
   flex-shrink: 0;
 }
 
 .qv-template-mini {
-  width: 24px;
-  height: 32px;
-  display: inline-grid;
-  place-items: center;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  display: block;
   overflow: hidden;
   position: relative;
 }
 
 .qv-swatch-name {
+  font-size: 10.5px;
+  font-weight: 600;
   line-height: 1.2;
+}
+
+.qv-swatch-cat {
+  font-size: 9px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .qv-drag-asset-btn {
@@ -8466,34 +8483,71 @@ select.bv-select,
   }
 }
 
-/* --- Custom Branded Update Dialog --- */
+/* --- Adobe-Style Boxless Installer & Update Dialog --- */
 .qv-update-hero {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 14px;
+  padding: 14px 16px;
   border: 1px solid var(--border-hairline);
   border-radius: 8px;
-  background: var(--bg-elevated);
+  background: linear-gradient(135deg, var(--bg-elevated), var(--bg-surface));
 }
 
-.qv-update-logo-box {
-  width: 52px;
-  height: 52px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-  display: grid;
+.qv-update-logo-mark {
+  display: inline-grid;
   place-items: center;
   flex-shrink: 0;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.28));
 }
 
 .qv-update-hero-meta {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
+  flex: 1;
+}
+
+.qv-update-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-hairline);
+  overflow: hidden;
+}
+
+.qv-update-progress-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--accent-ivory);
+  transition: width 260ms ease;
+}
+
+.qv-update-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: qv-update-slide 1.15s ease-in-out infinite alternate;
+}
+
+@keyframes qv-update-slide {
+  from {
+    transform: translateX(-20%);
+  }
+  to {
+    transform: translateX(190%);
+  }
+}
+
+.qv-update-package-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-surface);
 }
 
 .qv-update-status-pill {
@@ -8501,11 +8555,12 @@ select.bv-select,
   align-items: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .qv-update-status-pill.is-ok {

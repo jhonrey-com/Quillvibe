@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(resolve(rootDir, 'package.json'), 'utf8'));
-const appVersion = String(pkg.version || '3.4.0');
+const appVersion = String(pkg.version || '3.4.1');
 let appCommit = 'local';
 try {
   appCommit = execSync('git rev-parse --short HEAD', { cwd: rootDir, stdio: ['ignore', 'pipe', 'ignore'] })

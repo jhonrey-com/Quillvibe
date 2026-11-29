@@ -867,8 +867,8 @@ export function renderExtensionsPageView(container: HTMLElement, actions: AppAct
   const opts = pendingExtensionsPageOptions;
   pendingExtensionsPageOptions = {};
 
-  const backToWriting = () => {
-    actions.returnToWriting();
+  const goBackPage = () => {
+    actions.goBack();
   };
 
   const tabBar = el('div', { className: 'qv-settings-sidebar-nav', attrs: { role: 'tablist', 'aria-label': 'Extensions sections' } });
@@ -903,10 +903,10 @@ export function renderExtensionsPageView(container: HTMLElement, actions: AppAct
         {
           className: 'bv-btn',
           attrs: { type: 'button' },
-          on: { click: backToWriting },
+          on: { click: goBackPage },
         },
-        icon('draft-sheet', 14),
-        'Back to Writing',
+        icon('arrow-left', 14),
+        'Go Back',
       ),
       el('h1', { text: 'Extensions', style: { margin: '0', fontSize: '20px', fontWeight: '600' } }),
     ),
@@ -956,7 +956,7 @@ export function renderExtensionsPageView(container: HTMLElement, actions: AppAct
     bodyWrap,
     actions,
     opts,
-    backToWriting,
+    goBackPage,
     (glass) => {
       activeExtensionsPageGlass = glass;
     },

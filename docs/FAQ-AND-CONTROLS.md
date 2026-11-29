@@ -1,4 +1,4 @@
-# Quillvibe Controls, FAQ & Error Code Reference (`v3.4.0`)
+# Quillvibe Controls, FAQ & Error Code Reference (`v3.4.1`)
 
 Plain guide to every workspace control, question, and `QV-xxx` error code in Quillvibe.
 

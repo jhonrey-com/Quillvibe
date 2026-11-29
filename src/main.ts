@@ -1779,6 +1779,45 @@ async function handleOpenedFile(
   }
 }
 
+interface NavigationHistoryEntry {
+  view: AppState['activeView'];
+  typesetSubTab: AppState['typesetSubTab'];
+  editorSubMode: AppState['editorSubMode'];
+  tabId: string;
+  bookId?: string;
+}
+
+const navigationHistory: NavigationHistoryEntry[] = [];
+let isNavigatingBack = false;
+
+function captureNavigationSnapshot(): NavigationHistoryEntry {
+  return {
+    view: state.activeView,
+    typesetSubTab: state.typesetSubTab,
+    editorSubMode: state.editorSubMode,
+    tabId: state.activeTabId,
+    bookId: isNonBookTabId(state.activeTabId) ? undefined : state.project?.id,
+  };
+}
+
+function recordNavigationHistory(snap = captureNavigationSnapshot()): void {
+  if (isNavigatingBack) return;
+  const top = navigationHistory[navigationHistory.length - 1];
+  if (
+    top &&
+    top.view === snap.view &&
+    top.typesetSubTab === snap.typesetSubTab &&
+    top.editorSubMode === snap.editorSubMode &&
+    top.tabId === snap.tabId
+  ) {
+    return;
+  }
+  navigationHistory.push(snap);
+  if (navigationHistory.length > 24) {
+    navigationHistory.shift();
+  }
+}
+
 const actions: AppActions = {
   getState: () => state,
 
@@ -1786,6 +1825,14 @@ const actions: AppActions = {
     const prevView = state.activeView;
     const prevSubTab = state.typesetSubTab;
     const prevEditorSubMode = state.editorSubMode;
+    const preSnap = captureNavigationSnapshot();
+    const isRouteMutation =
+      (patch.activeView !== undefined && patch.activeView !== prevView) ||
+      (patch.typesetSubTab !== undefined && patch.typesetSubTab !== prevSubTab) ||
+      (patch.editorSubMode !== undefined && patch.editorSubMode !== prevEditorSubMode);
+    if (isRouteMutation && !suppressNextBrowserPush) {
+      recordNavigationHistory(preSnap);
+    }
     Object.assign(state, patch);
 
     if (
@@ -1960,11 +2007,68 @@ const actions: AppActions = {
     );
   },
 
-  returnToWriting() {
+  goBack() {
+    while (navigationHistory.length > 0) {
+      const prev = navigationHistory.pop()!;
+      const sameLocation =
+        prev.view === state.activeView &&
+        prev.typesetSubTab === state.typesetSubTab &&
+        prev.editorSubMode === state.editorSubMode &&
+        (!isTauriRuntime() || prev.tabId === state.activeTabId);
+      if (sameLocation) continue;
+
+      isNavigatingBack = true;
+      try {
+        if (isTauriRuntime()) {
+          const targetBookId =
+            prev.bookId && state.library.books.some((b) => b.id === prev.bookId)
+              ? prev.bookId
+              : state.project?.id;
+          const targetTabId = prev.tabId || targetBookId;
+          if (targetTabId && tabManager.getTabs().some((t) => t.id === targetTabId)) {
+            tabManager.openTab(targetTabId, { activate: true });
+          } else if (targetBookId && state.library.books.some((b) => b.id === targetBookId)) {
+            tabManager.openTab(targetBookId, { activate: true });
+          }
+          if (
+            prev.bookId &&
+            state.project?.id !== prev.bookId &&
+            state.library.books.some((b) => b.id === prev.bookId)
+          ) {
+            state.activeView = prev.view;
+            state.typesetSubTab = prev.typesetSubTab;
+            state.editorSubMode = prev.editorSubMode;
+            actions.switchBook(prev.bookId);
+            return;
+          }
+          syncTabsFromManager(true);
+          renderDesktopTabBar();
+        }
+
+        actions.setState(
+          {
+            activeView: prev.view,
+            typesetSubTab: prev.typesetSubTab,
+            editorSubMode: prev.editorSubMode,
+          },
+          true,
+        );
+        return;
+      } finally {
+        isNavigatingBack = false;
+      }
+    }
+
+    // Fallback when no prior in-app view was recorded
     if (!isTauriRuntime()) {
+      if (window.history.length > 1 && document.referrer.startsWith(window.location.origin)) {
+        window.history.back();
+        return;
+      }
       actions.setState({ activeView: 'editor' }, true);
       return;
     }
+
     const validBooks = state.library.books;
     const latestSorted = sortLibraryBooksByLatest(validBooks);
     const preferredId =
@@ -1989,6 +2093,10 @@ const actions: AppActions = {
     actions.setState({ activeView: 'editor' }, true);
   },
 
+  returnToWriting() {
+    actions.goBack();
+  },
+
   openBibleEntry(category, entryId) {
     if (isNonBookTabId(state.activeTabId) && state.project?.id) {
       tabManager.openTab(state.project.id, { activate: true });
@@ -2011,6 +2119,7 @@ const actions: AppActions = {
       actions.setState({ activeView: 'extensions' }, true);
       return;
     }
+    recordNavigationHistory();
     if (isEmptyTabId(state.activeTabId)) {
       tabManager.replaceTab(state.activeTabId, EXTENSIONS_TAB_ID, { activate: true });
     } else {
@@ -2036,6 +2145,7 @@ const actions: AppActions = {
       actions.setState({ activeView: 'settings' }, true);
       return;
     }
+    recordNavigationHistory();
     if (isEmptyTabId(state.activeTabId)) {
       tabManager.replaceTab(state.activeTabId, SETTINGS_TAB_ID, { activate: true });
     } else {
@@ -2053,6 +2163,7 @@ const actions: AppActions = {
       actions.setState({ activeView: 'manual' }, true);
       return;
     }
+    recordNavigationHistory();
     if (isEmptyTabId(state.activeTabId)) {
       tabManager.replaceTab(state.activeTabId, MANUAL_TAB_ID, { activate: true });
     } else {
@@ -2070,6 +2181,7 @@ const actions: AppActions = {
       actions.setState({ activeView: 'course' }, true);
       return;
     }
+    recordNavigationHistory();
     if (isEmptyTabId(state.activeTabId)) {
       tabManager.replaceTab(state.activeTabId, COURSE_TAB_ID, { activate: true });
     } else {
@@ -2087,6 +2199,7 @@ const actions: AppActions = {
       actions.setState({ activeView: 'help' }, true);
       return;
     }
+    recordNavigationHistory();
     if (isEmptyTabId(state.activeTabId)) {
       tabManager.replaceTab(state.activeTabId, HELP_TAB_ID, { activate: true });
     } else {

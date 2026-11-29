@@ -1,4 +1,11 @@
 import {
+  encodeCode128BBits,
+  encodeEan13Bits,
+  encodeEan5AddonBits,
+  encodeQrMatrix,
+  normalizeIsbn13,
+} from './barcode-qr';
+import {
   buildSvgPathD,
   computePathBounds,
   getInHandle,
@@ -26,142 +33,188 @@ import type {
 export interface CoverTemplatePreset {
   id: CoverTemplateId;
   label: string;
+  category: string;
   backgroundColor: string;
   gradientEndColor?: string;
   bgMode?: 'solid' | 'linear-gradient' | 'radial-gradient';
   bgGradientAngle?: number;
   accentColor: string;
   textColor: string;
+  typography?: {
+    titleY?: number;
+    titleSize?: number;
+    titleAlign?: 'left' | 'center' | 'right';
+    titleWeight?: '400' | '500' | '600' | '700';
+    titleTrackingEm?: number;
+    subtitleY?: number;
+    subtitleSize?: number;
+    editionY?: number;
+    authorY?: number;
+    authorSize?: number;
+    authorUppercase?: boolean;
+  };
 }
 
 export const COVER_TEMPLATES: readonly CoverTemplatePreset[] = [
   {
     id: 'blank',
     label: 'Blank Canvas',
+    category: 'Starter',
     backgroundColor: '#101218',
     bgMode: 'solid',
     accentColor: '#c7a97b',
     textColor: '#f2ede2',
+    typography: { titleY: 32, subtitleY: 46, editionY: 13, authorY: 80, titleAlign: 'center', titleSize: 38 },
   },
   {
     id: 'obsidian-foil',
-    label: 'Obsidian & Brass Foil',
-    backgroundColor: '#0d0f14',
-    gradientEndColor: '#1a1f2d',
+    label: 'Obsidian & Brass',
+    category: 'Literary',
+    backgroundColor: '#0c0e14',
+    gradientEndColor: '#1c2231',
     bgMode: 'linear-gradient',
     bgGradientAngle: 155,
     accentColor: '#c7a97b',
-    textColor: '#f2ede2',
+    textColor: '#f4eee2',
+    typography: { titleY: 31, subtitleY: 45, editionY: 14, authorY: 79, titleAlign: 'center', titleSize: 38, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'ivory-classic',
-    label: 'Ivory Literary Classic',
-    backgroundColor: '#f6f2e9',
-    gradientEndColor: '#e8dfce',
+    label: 'Ivory Literary',
+    category: 'Classic',
+    backgroundColor: '#f6f2e8',
+    gradientEndColor: '#e5dac4',
     bgMode: 'radial-gradient',
     accentColor: '#7a2e2e',
-    textColor: '#15161a',
+    textColor: '#17171b',
+    typography: { titleY: 29, subtitleY: 43, editionY: 15, authorY: 78, titleAlign: 'center', titleSize: 37, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'art-deco-arch',
     label: 'Gilded Deco Arch',
-    backgroundColor: '#0c131d',
-    gradientEndColor: '#162436',
+    category: 'Historical',
+    backgroundColor: '#0b131e',
+    gradientEndColor: '#16263a',
     bgMode: 'radial-gradient',
-    accentColor: '#d9b56c',
-    textColor: '#f7f1e3',
+    accentColor: '#dfb86b',
+    textColor: '#f9f2e4',
+    typography: { titleY: 35, subtitleY: 48, editionY: 14, authorY: 80, titleAlign: 'center', titleSize: 36, titleWeight: '700', titleTrackingEm: 0.04, authorUppercase: true },
   },
   {
     id: 'celestial-astrolabe',
-    label: 'Celestial Astrolabe',
-    backgroundColor: '#090d1b',
-    gradientEndColor: '#1b2747',
+    label: 'Celestial Orbit',
+    category: 'Fantasy',
+    backgroundColor: '#070b18',
+    gradientEndColor: '#18254a',
     bgMode: 'radial-gradient',
     accentColor: '#e2c27a',
-    textColor: '#f3f5fa',
+    textColor: '#f2f5fc',
+    typography: { titleY: 28, subtitleY: 40, editionY: 12, authorY: 83, titleAlign: 'center', titleSize: 36, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'botanical-emblem',
-    label: 'Botanical Laurel',
-    backgroundColor: '#12211a',
-    gradientEndColor: '#0b1410',
+    label: 'Botanical Herbary',
+    category: 'Nature',
+    backgroundColor: '#102019',
+    gradientEndColor: '#09130f',
     bgMode: 'linear-gradient',
     bgGradientAngle: 165,
-    accentColor: '#b7ce9e',
+    accentColor: '#bcd39f',
     textColor: '#f2efe6',
+    typography: { titleY: 27, subtitleY: 39, editionY: 13, authorY: 82, titleAlign: 'center', titleSize: 37, titleWeight: '500', authorUppercase: false },
   },
   {
     id: 'noir-thriller',
-    label: 'Noir Diagonal Split',
-    backgroundColor: '#0f1014',
-    gradientEndColor: '#251418',
+    label: 'Noir Crimson Slice',
+    category: 'Thriller',
+    backgroundColor: '#0d0e12',
+    gradientEndColor: '#291217',
     bgMode: 'linear-gradient',
-    bgGradientAngle: 135,
-    accentColor: '#d14b46',
-    textColor: '#f5f5f7',
+    bgGradientAngle: 140,
+    accentColor: '#d94842',
+    textColor: '#f6f6f8',
+    typography: { titleY: 33, subtitleY: 47, editionY: 14, authorY: 79, titleAlign: 'left', titleSize: 40, titleWeight: '700', authorUppercase: true },
   },
   {
     id: 'swiss-grid',
-    label: 'Swiss Typography',
-    backgroundColor: '#eae6dc',
-    gradientEndColor: '#dcd5c7',
+    label: 'Swiss Editorial',
+    category: 'Non-Fiction',
+    backgroundColor: '#ece8de',
+    gradientEndColor: '#ddd6c7',
     bgMode: 'solid',
-    accentColor: '#b83a2d',
-    textColor: '#141518',
+    accentColor: '#bf3b2b',
+    textColor: '#15161a',
+    typography: { titleY: 34, subtitleY: 48, editionY: 16, authorY: 81, titleAlign: 'left', titleSize: 38, titleWeight: '700', authorUppercase: true },
   },
   {
     id: 'imperial-crest',
-    label: 'Imperial Royal Crest',
-    backgroundColor: '#1d1016',
-    gradientEndColor: '#361722',
+    label: 'Imperial Crown',
+    category: 'Epic',
+    backgroundColor: '#1b0f15',
+    gradientEndColor: '#371622',
     bgMode: 'radial-gradient',
-    accentColor: '#dfb874',
-    textColor: '#faf3e6',
+    accentColor: '#e2bb72',
+    textColor: '#fbf4e7',
+    typography: { titleY: 33, subtitleY: 46, editionY: 13, authorY: 80, titleAlign: 'center', titleSize: 37, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'sci-fi-monolith',
-    label: 'Orbital Monolith',
-    backgroundColor: '#080e14',
-    gradientEndColor: '#13283b',
+    label: 'Orbital Horizon',
+    category: 'Sci-Fi',
+    backgroundColor: '#060d14',
+    gradientEndColor: '#11293e',
     bgMode: 'linear-gradient',
     bgGradientAngle: 180,
-    accentColor: '#69b8d9',
-    textColor: '#edf6fc',
+    accentColor: '#69bddf',
+    textColor: '#edf7fd',
+    typography: { titleY: 28, subtitleY: 41, editionY: 12, authorY: 82, titleAlign: 'center', titleSize: 36, titleWeight: '600', titleTrackingEm: 0.05, authorUppercase: true },
   },
   {
     id: 'vintage-manuscript',
-    label: 'Archival Folio Plate',
-    backgroundColor: '#231b15',
-    gradientEndColor: '#140f0c',
+    label: 'Archival Plate',
+    category: 'Memoir',
+    backgroundColor: '#221913',
+    gradientEndColor: '#120d0a',
     bgMode: 'radial-gradient',
-    accentColor: '#cfa773',
-    textColor: '#f3eadb',
+    accentColor: '#d1a872',
+    textColor: '#f5ecdd',
+    typography: { titleY: 30, subtitleY: 43, editionY: 15, authorY: 79, titleAlign: 'center', titleSize: 36, titleWeight: '600', authorUppercase: false },
   },
   {
     id: 'editorial-band',
-    label: 'Slate Editorial Band',
-    backgroundColor: '#161b24',
-    gradientEndColor: '#0f131a',
+    label: 'Slate Horizon',
+    category: 'Contemporary',
+    backgroundColor: '#131924',
+    gradientEndColor: '#0c1018',
     bgMode: 'linear-gradient',
     bgGradientAngle: 170,
-    accentColor: '#e8e2d5',
+    accentColor: '#d8b780',
     textColor: '#ffffff',
+    typography: { titleY: 29, subtitleY: 42, editionY: 13, authorY: 81, titleAlign: 'center', titleSize: 38, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'full-bleed',
-    label: 'Full-Bleed Artwork',
+    label: 'Full-Bleed Frame',
+    category: 'Photographic',
     backgroundColor: '#101218',
-    bgMode: 'solid',
+    gradientEndColor: '#1d222e',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 165,
     accentColor: '#e5d4b3',
     textColor: '#ffffff',
+    typography: { titleY: 34, subtitleY: 47, editionY: 13, authorY: 81, titleAlign: 'center', titleSize: 39, titleWeight: '600', authorUppercase: true },
   },
   {
     id: 'minimal-spine',
-    label: 'Minimal Swiss Frame',
-    backgroundColor: '#121316',
-    bgMode: 'solid',
-    accentColor: '#67b08c',
-    textColor: '#eceef2',
+    label: 'Minimal Sage Grid',
+    category: 'Essays',
+    backgroundColor: '#111417',
+    gradientEndColor: '#171d20',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 150,
+    accentColor: '#76bf9a',
+    textColor: '#eef1f4',
+    typography: { titleY: 32, subtitleY: 46, editionY: 14, authorY: 80, titleAlign: 'left', titleSize: 37, titleWeight: '600', authorUppercase: true },
   },
 ];
 
@@ -700,7 +753,7 @@ export function defaultCoverBarcode(project?: BookProject): CoverBarcodeConfig {
     visible: true,
     face: 'back',
     kind: 'isbn-13',
-    codeText: project?.publishing?.isbn?.trim() || '978-0-000-00000-0',
+    codeText: project?.publishing?.isbn?.trim() || '978-0-306-40615-7',
     priceAddon: '51999',
     qrUrl: 'https://quillvibe.jhonrey.com',
     labelText: '',
@@ -743,147 +796,192 @@ export function buildScannerCodeSvgMarkup(cfg: CoverBarcodeConfig): string {
   const borderW = Math.max(0, Math.min(6, cfg.borderWidth ?? 0));
   const rx = Math.max(0, Math.min(20, cfg.cornerRadius ?? 3));
   const label = (cfg.labelText || '').trim();
-  const code = (cfg.codeText || '978-0-000-00000-0').trim();
-  const price = (cfg.priceAddon || '51999').replace(/[^0-9]/g, '').slice(0, 5) || '51999';
+  const code = (cfg.codeText || '978-0-306-40615-7').trim();
+  const price = (cfg.priceAddon || '51999').replace(/[^0-9]/g, '').padEnd(5, '0').slice(0, 5) || '51999';
   const textSz = Math.max(7, Math.min(16, cfg.fontSize ?? 9));
 
   if (cfg.kind === 'qr-code') {
-    const size = 140;
-    const grid = 21;
+    const size = 160;
+    const payload = (cfg.qrUrl || cfg.codeText || 'https://quillvibe.jhonrey.com').trim();
+    const matrix = encodeQrMatrix(payload);
+    const quietModules = 2;
+    const grid = matrix.size + quietModules * 2;
     const inner = size - pad * 2;
-    const textSpace = cfg.showText || label ? textSz + 6 : 0;
-    const modArea = Math.max(40, inner - textSpace);
+    const textSpace = cfg.showText || label ? textSz + 7 : 0;
+    const modArea = Math.max(48, inner - textSpace);
     const cell = modArea / grid;
     const ox = (size - modArea) / 2;
     const oy = pad;
-    const payload = (cfg.qrUrl || code || 'quillvibe').trim();
-    let hash = 2166136261;
-    for (let i = 0; i < payload.length; i++) {
-      hash = Math.imul(hash ^ payload.charCodeAt(i), 16777619) >>> 0;
-    }
-    const isFinder = (r: number, c: number) =>
-      (r < 7 && c < 7) || (r < 7 && c >= grid - 7) || (r >= grid - 7 && c < 7);
+
+    // Merge horizontal dark runs per row into crisp rectangles so there are zero anti-alias hairlines
     const cells: string[] = [];
-    const drawFinder = (fr: number, fc: number) => {
-      cells.push(
-        `<rect x="${(ox + fc * cell).toFixed(2)}" y="${(oy + fr * cell).toFixed(2)}" width="${(7 * cell).toFixed(2)}" height="${(7 * cell).toFixed(2)}" fill="${ink}" />`,
-        `<rect x="${(ox + (fc + 1) * cell).toFixed(2)}" y="${(oy + (fr + 1) * cell).toFixed(2)}" width="${(5 * cell).toFixed(2)}" height="${(5 * cell).toFixed(2)}" fill="${cfg.transparentBg ? '#ffffff' : bg}" />`,
-        `<rect x="${(ox + (fc + 2) * cell).toFixed(2)}" y="${(oy + (fr + 2) * cell).toFixed(2)}" width="${(3 * cell).toFixed(2)}" height="${(3 * cell).toFixed(2)}" fill="${ink}" />`,
-      );
-    };
-    drawFinder(0, 0);
-    drawFinder(0, grid - 7);
-    drawFinder(grid - 7, 0);
-    for (let r = 0; r < grid; r++) {
-      for (let c = 0; c < grid; c++) {
-        if (isFinder(r, c)) continue;
-        if ((r === 7 && c < 8) || (c === 7 && r < 8) || (r === 7 && c >= grid - 8) || (c === grid - 8 && r < 8) || (r === grid - 8 && c < 8) || (c === 7 && r >= grid - 8)) {
+    for (let r = 0; r < matrix.size; r++) {
+      let c = 0;
+      while (c < matrix.size) {
+        if (!matrix.modules[r][c]) {
+          c++;
           continue;
         }
-        const bitHash = Math.imul(hash ^ (r * 31 + c * 17 + 7), 2654435761) >>> 0;
-        const timing = (r === 6 || c === 6) && (r + c) % 2 === 0;
-        if (timing || (bitHash & 3) === 0 || (bitHash & 7) === 5) {
-          cells.push(`<rect x="${(ox + c * cell).toFixed(2)}" y="${(oy + r * cell).toFixed(2)}" width="${cell.toFixed(2)}" height="${cell.toFixed(2)}" fill="${ink}" />`);
-        }
+        const startC = c;
+        while (c < matrix.size && matrix.modules[r][c]) c++;
+        const x = (ox + (quietModules + startC) * cell).toFixed(2);
+        const y = (oy + (quietModules + r) * cell).toFixed(2);
+        const rw = ((c - startC) * cell).toFixed(2);
+        const rh = (cell + 0.04).toFixed(2);
+        cells.push(`<rect x="${x}" y="${y}" width="${rw}" height="${rh}" fill="${ink}" />`);
       }
     }
-    const caption = label || (cfg.showText ? payload.slice(0, 26) : '');
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
-      <rect x="${borderW / 2}" y="${borderW / 2}" width="${size - borderW}" height="${size - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} />
+
+    const caption = label || (cfg.showText ? payload.slice(0, 32) : '');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" shape-rendering="crispEdges">
+      <rect x="${borderW / 2}" y="${borderW / 2}" width="${size - borderW}" height="${size - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} shape-rendering="geometricPrecision" />
       ${cells.join('')}
-      ${caption ? `<text x="${size / 2}" y="${size - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}">${escapeXml(caption)}</text>` : ''}
+      ${caption ? `<text x="${size / 2}" y="${size - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" shape-rendering="geometricPrecision">${escapeXml(caption)}</text>` : ''}
     </svg>`;
   }
 
   // Linear barcodes: isbn-13, isbn-13-price, code-128
-  const w = cfg.kind === 'isbn-13-price' ? 248 : 200;
-  const h = 92;
-  const topLabelH = label ? textSz + 4 : 0;
+  const w = cfg.kind === 'isbn-13-price' ? 256 : 208;
+  const h = 96;
+  const topLabelH = label || cfg.kind !== 'code-128' ? textSz + 4 : 0;
   const botTextH = cfg.showText ? textSz + 5 : 0;
   const barY = pad + topLabelH + 2;
   const barH = Math.max(24, h - pad * 2 - topLabelH - botTextH - 4);
-  const digits = code.replace(/[^0-9A-Za-z]/g, '') || '9780000000000';
-  const mainW = cfg.kind === 'isbn-13-price' ? w - pad * 2 - 58 : w - pad * 2;
   const bars: string[] = [];
 
   if (cfg.kind === 'code-128') {
-    let seed = 0x811c9dc5;
-    for (let i = 0; i < digits.length; i++) {
-      seed = Math.imul(seed ^ digits.charCodeAt(i), 16777619) >>> 0;
-    }
-    const modules = 72;
-    const mw = mainW / modules;
-    for (let m = 0; m < modules; m++) {
-      const bit = m < 3 || m >= modules - 3 ? m % 2 === 0 : ((Math.imul(seed ^ (m * 73), 1103515245) >>> 16) & 1) === 1;
-      if (bit) {
-        bars.push(`<rect x="${(pad + m * mw).toFixed(2)}" y="${barY}" width="${Math.max(1, mw * 0.92).toFixed(2)}" height="${barH}" fill="${ink}" />`);
+    const bits = encodeCode128BBits(code);
+    const quietX = pad + 8;
+    const mainW = w - quietX * 2;
+    const mw = mainW / bits.length;
+    let i = 0;
+    while (i < bits.length) {
+      if (bits[i] !== 1) {
+        i++;
+        continue;
       }
-    }
-  } else {
-    const cleanNum = code.replace(/[^0-9]/g, '').padEnd(13, '0').slice(0, 13);
-    const patternBits: number[] = [1, 0, 1];
-    const table = [
-      [0, 0, 0, 1, 1, 0, 1],
-      [0, 0, 1, 1, 0, 0, 1],
-      [0, 0, 1, 0, 0, 1, 1],
-      [0, 1, 1, 1, 1, 0, 1],
-      [0, 1, 0, 0, 0, 1, 1],
-      [0, 1, 1, 0, 0, 0, 1],
-      [0, 1, 0, 1, 1, 1, 1],
-      [0, 1, 1, 1, 0, 1, 1],
-      [0, 1, 1, 0, 1, 1, 1],
-      [0, 0, 0, 1, 0, 1, 1],
-    ];
-    for (let i = 1; i <= 6; i++) {
-      patternBits.push(...table[Number(cleanNum[i]) % 10]);
-    }
-    patternBits.push(0, 1, 0, 1, 0);
-    for (let i = 7; i <= 12; i++) {
-      patternBits.push(...table[Number(cleanNum[i]) % 10].map((b) => (b === 1 ? 0 : 1)));
-    }
-    patternBits.push(1, 0, 1);
-    const mw = mainW / patternBits.length;
-    patternBits.forEach((b, idx) => {
-      if (b !== 1) return;
-      const isGuard = idx < 3 || (idx >= 45 && idx < 50) || idx >= patternBits.length - 3;
+      const start = i;
+      while (i < bits.length && bits[i] === 1) i++;
       bars.push(
-        `<rect x="${(pad + idx * mw).toFixed(2)}" y="${barY}" width="${(mw * 1.02).toFixed(2)}" height="${isGuard ? barH + 4 : barH}" fill="${ink}" />`,
+        `<rect x="${(quietX + start * mw).toFixed(2)}" y="${barY}" width="${((i - start) * mw).toFixed(2)}" height="${barH}" fill="${ink}" />`,
       );
-    });
-    if (cfg.kind === 'isbn-13-price') {
-      const addonX = pad + mainW + 8;
-      const addonW = 50;
-      const addonBits: number[] = [1, 0, 1, 1];
-      for (let i = 0; i < 5; i++) {
-        if (i > 0) addonBits.push(0, 1);
-        addonBits.push(...table[Number(price[i] || '0') % 10]);
-      }
-      const amw = addonW / addonBits.length;
-      const addonBarH = Math.max(16, barH - textSz - 2);
-      addonBits.forEach((b, idx) => {
-        if (b !== 1) return;
-        bars.push(`<rect x="${(addonX + idx * amw).toFixed(2)}" y="${barY + textSz + 2}" width="${(amw * 1.02).toFixed(2)}" height="${addonBarH}" fill="${ink}" />`);
-      });
-      bars.push(`<text x="${addonX + addonW / 2}" y="${barY + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${Math.max(7, textSz - 1)}">${escapeXml(price)}</text>`);
     }
+    const topHeading = label;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="crispEdges">
+      <rect x="${borderW / 2}" y="${borderW / 2}" width="${w - borderW}" height="${h - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} shape-rendering="geometricPrecision" />
+      ${topHeading ? `<text x="${w / 2}" y="${pad + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" font-weight="600" shape-rendering="geometricPrecision">${escapeXml(topHeading)}</text>` : ''}
+      ${bars.join('')}
+      ${cfg.showText ? `<text x="${w / 2}" y="${h - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" shape-rendering="geometricPrecision">${escapeXml(code)}</text>` : ''}
+    </svg>`;
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
-    <rect x="${borderW / 2}" y="${borderW / 2}" width="${w - borderW}" height="${h - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} />
-    ${label ? `<text x="${w / 2}" y="${pad + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" font-weight="600">${escapeXml(label)}</text>` : ''}
+  // Real ISO/IEC 15420 EAN-13 / ISBN-13 with optional EAN-5 price add-on
+  const isbn = normalizeIsbn13(code);
+  const patternBits = encodeEan13Bits(isbn.digits13);
+  const leftQuiet = pad + 12;
+  const addonGap = cfg.kind === 'isbn-13-price' ? 62 : 8;
+  const mainW = w - leftQuiet - pad - addonGap;
+  const mw = mainW / patternBits.length;
+
+  let bIdx = 0;
+  while (bIdx < patternBits.length) {
+    if (patternBits[bIdx] !== 1) {
+      bIdx++;
+      continue;
+    }
+    const start = bIdx;
+    while (bIdx < patternBits.length && patternBits[bIdx] === 1) bIdx++;
+    const mid = (start + bIdx - 1) / 2;
+    const isGuard = mid < 3 || (mid >= 45 && mid < 50) || mid >= patternBits.length - 3;
+    const bh = isGuard && cfg.showText ? barH + 5 : barH;
+    bars.push(
+      `<rect x="${(leftQuiet + start * mw).toFixed(2)}" y="${barY}" width="${((bIdx - start) * mw).toFixed(2)}" height="${bh}" fill="${ink}" />`,
+    );
+  }
+
+  const bottomTextEls: string[] = [];
+  if (cfg.showText) {
+    const numY = barY + barH + textSz + 1;
+    const firstDigit = isbn.digits13[0];
+    const left6 = isbn.digits13.slice(1, 7);
+    const right6 = isbn.digits13.slice(7, 13);
+    bottomTextEls.push(
+      `<text x="${(leftQuiet - 4).toFixed(2)}" y="${numY}" text-anchor="end" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" font-weight="600" shape-rendering="geometricPrecision">${firstDigit}</text>`,
+      `<text x="${(leftQuiet + 24 * mw).toFixed(2)}" y="${numY}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" letter-spacing="1.1" shape-rendering="geometricPrecision">${left6}</text>`,
+      `<text x="${(leftQuiet + 71 * mw).toFixed(2)}" y="${numY}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" letter-spacing="1.1" shape-rendering="geometricPrecision">${right6}</text>`,
+    );
+  }
+
+  if (cfg.kind === 'isbn-13-price') {
+    const addonX = leftQuiet + mainW + 9;
+    const addonW = w - pad - addonX - 3;
+    const addonBits = encodeEan5AddonBits(price);
+    const amw = addonW / addonBits.length;
+    const addonBarH = Math.max(16, barH - textSz - 2);
+    let aIdx = 0;
+    while (aIdx < addonBits.length) {
+      if (addonBits[aIdx] !== 1) {
+        aIdx++;
+        continue;
+      }
+      const start = aIdx;
+      while (aIdx < addonBits.length && addonBits[aIdx] === 1) aIdx++;
+      bars.push(
+        `<rect x="${(addonX + start * amw).toFixed(2)}" y="${barY + textSz + 2}" width="${((aIdx - start) * amw).toFixed(2)}" height="${addonBarH}" fill="${ink}" />`,
+      );
+    }
+    bars.push(
+      `<text x="${(addonX + addonW / 2).toFixed(2)}" y="${barY + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${Math.max(7, textSz - 1)}" shape-rendering="geometricPrecision">${escapeXml(price)}</text>`,
+    );
+  }
+
+  const topHeading = label || `ISBN ${formatIsbn13Display(code, isbn.digits13)}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="crispEdges">
+    <rect x="${borderW / 2}" y="${borderW / 2}" width="${w - borderW}" height="${h - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} shape-rendering="geometricPrecision" />
+    ${topHeading ? `<text x="${w / 2}" y="${pad + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" font-weight="600" shape-rendering="geometricPrecision">${escapeXml(topHeading)}</text>` : ''}
     ${bars.join('')}
-    ${cfg.showText ? `<text x="${pad + mainW / 2}" y="${h - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}">${escapeXml(code)}</text>` : ''}
+    ${bottomTextEls.join('')}
   </svg>`;
+}
+
+function formatIsbn13Display(rawCode: string, digits13: string): string {
+  const trimmed = rawCode.trim();
+  if (/^97[89][-\s0-9]{10,16}$/.test(trimmed)) return trimmed;
+  return `${digits13.slice(0, 3)}-${digits13.slice(3, 4)}-${digits13.slice(4, 7)}-${digits13.slice(7, 12)}-${digits13.slice(12, 13)}`;
 }
 
 export function buildTemplateDecorations(
   templateId: CoverTemplateId,
   accent: string,
   textCol: string,
-): { shapeLayers: CoverShapeLayer[]; graphicLayers: CoverGraphicLayer[] } {
+  bgCol = '#0d0f14',
+): {
+  shapeLayers: CoverShapeLayer[];
+  graphicLayers: CoverGraphicLayer[];
+  pathLayers: CoverPathLayer[];
+  textLayers: CoverTextLayer[];
+} {
   const shapeLayers: CoverShapeLayer[] = [];
   const graphicLayers: CoverGraphicLayer[] = [];
-  const addOrnament = (face: CoverFaceId, name: string, svg: string, xPct: number, yPct: number, widthPct: number, zIndex = 4) => {
+  const pathLayers: CoverPathLayer[] = [];
+  const textLayers: CoverTextLayer[] = [];
+
+  const recolorOrn = (idx: number): string =>
+    (BUILT_IN_COVER_ORNAMENTS[idx]?.svgMarkup ?? '')
+      .replace(/#c7a97b/gi, accent)
+      .replace(/#e8e2d5/gi, textCol);
+
+  const addOrnament = (
+    face: CoverFaceId,
+    name: string,
+    svg: string,
+    xPct: number,
+    yPct: number,
+    widthPct: number,
+    zIndex = 5,
+    opacity = 0.92,
+  ) => {
+    if (!svg) return;
     graphicLayers.push({
       id: newId('tplg'),
       face,
@@ -893,7 +991,7 @@ export function buildTemplateDecorations(
       yPct,
       widthPct,
       rotationDeg: 0,
-      opacity: 0.9,
+      opacity,
       kind: 'svg',
       visible: true,
       locked: false,
@@ -901,6 +999,7 @@ export function buildTemplateDecorations(
       templateSeeded: true,
     });
   };
+
   const addShape = (face: CoverFaceId, shape: CoverShapeKind, name: string, patch: Partial<CoverShapeLayer>) => {
     shapeLayers.push({
       ...createShapeLayer(face, shape, accent),
@@ -912,49 +1011,180 @@ export function buildTemplateDecorations(
     });
   };
 
-  if (templateId === 'blank' || templateId === 'full-bleed') {
-    return { shapeLayers, graphicLayers };
-  }
-  if (templateId === 'obsidian-foil' || templateId === 'ivory-classic') {
-    addShape('front', 'double-frame', 'Cover Frame', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.88, zIndex: 2 });
-    addOrnament('front', 'Rule Divider', BUILT_IN_COVER_ORNAMENTS[0].svgMarkup.replace(/#c7a97b/gi, accent), 50, 52, 46, 4);
-    addShape('back', 'frame', 'Back Foil Frame', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.55, zIndex: 2 });
-  } else if (templateId === 'art-deco-arch') {
-    addShape('front', 'arch', 'Deco Cathedral Arch', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.5, opacity: 0.92, zIndex: 2 });
-    addOrnament('front', 'Sunburst Crest', BUILT_IN_COVER_ORNAMENTS[7].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 21, 34, 4);
-    addOrnament('front', 'Classic Divider', BUILT_IN_COVER_ORNAMENTS[0].svgMarkup.replace(/#c7a97b/gi, accent), 50, 56, 48, 4);
-    addShape('back', 'arch', 'Back Deco Arch', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.5, zIndex: 2 });
-  } else if (templateId === 'celestial-astrolabe') {
-    addShape('front', 'double-frame', 'Starlit Border', { xPct: 50, yPct: 50, widthPct: 88, heightPct: 90, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.68, zIndex: 2 });
-    addOrnament('front', 'Celestial Astrolabe', BUILT_IN_COVER_ORNAMENTS[4].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 58, 38, 3);
-    addOrnament('front', 'Lunar Cycle', BUILT_IN_COVER_ORNAMENTS[13].svgMarkup.replace(/#c7a97b/gi, accent), 50, 19, 44, 4);
-  } else if (templateId === 'botanical-emblem') {
-    addShape('front', 'frame', 'Botanical Border', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.72, zIndex: 2 });
-    addOrnament('front', 'Botanical Wreath', BUILT_IN_COVER_ORNAMENTS[5].svgMarkup.replace(/#c7a97b/gi, accent), 50, 59, 34, 4);
-  } else if (templateId === 'noir-thriller') {
-    addShape('front', 'triangle', 'Noir Shard', { xPct: 78, yPct: 68, widthPct: 64, heightPct: 64, fillColor: accent, strokeWidth: 0, opacity: 0.24, rotationDeg: 18, zIndex: 2 });
-    addShape('front', 'line', 'Crimson Accent Bar', { xPct: 50, yPct: 52, widthPct: 68, heightPct: 2, fillColor: accent, strokeColor: accent, strokeWidth: 3, opacity: 0.95, zIndex: 3 });
-  } else if (templateId === 'swiss-grid') {
-    addShape('front', 'rect', 'Swiss Block', { xPct: 50, yPct: 22, widthPct: 86, heightPct: 6, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 2 });
-    addShape('front', 'line', 'Grid Divider', { xPct: 50, yPct: 70, widthPct: 86, heightPct: 1.5, fillColor: textCol, strokeColor: textCol, strokeWidth: 2, opacity: 0.65, zIndex: 2 });
-  } else if (templateId === 'imperial-crest') {
-    addShape('front', 'plaque', 'Royal Plaque', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.2, opacity: 0.88, zIndex: 2 });
-    addOrnament('front', 'Sovereign Crown', BUILT_IN_COVER_ORNAMENTS[11].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 20, 26, 4);
-    addOrnament('front', 'Shield Crest', BUILT_IN_COVER_ORNAMENTS[6].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 61, 24, 4);
-  } else if (templateId === 'sci-fi-monolith') {
-    addShape('front', 'octagon', 'Orbital Halo', { xPct: 50, yPct: 56, widthPct: 48, heightPct: 30, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.78, zIndex: 2 });
-    addShape('front', 'diamond', 'Monolith Core', { xPct: 50, yPct: 56, widthPct: 18, heightPct: 16, fillColor: accent, strokeColor: accent, strokeWidth: 1, opacity: 0.28, zIndex: 3 });
-  } else if (templateId === 'vintage-manuscript') {
-    addShape('front', 'double-frame', 'Archival Plate', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.8, opacity: 0.82, zIndex: 2 });
-    addOrnament('front', 'Editorial Compass', BUILT_IN_COVER_ORNAMENTS[1].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 60, 24, 4);
-    addOrnament('front', 'Wax Seal', BUILT_IN_COVER_ORNAMENTS[9].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 82, 84, 15, 4);
-  } else if (templateId === 'editorial-band') {
-    addShape('front', 'rect', 'Editorial Band', { xPct: 50, yPct: 61, widthPct: 100, heightPct: 2.2, fillColor: accent, strokeWidth: 0, opacity: 0.9, zIndex: 2 });
-  } else if (templateId === 'minimal-spine') {
-    addShape('front', 'rect', 'Side Spine Bar', { xPct: 10, yPct: 50, widthPct: 2.2, heightPct: 86, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 2 });
+  const addPath = (
+    face: CoverFaceId,
+    name: string,
+    points: CoverPathPoint[],
+    options: Partial<CoverPathLayer>,
+  ) => {
+    const p: CoverPathLayer = {
+      ...createPathLayer(face, points, {
+        name,
+        closed: options.closed,
+        strokeColor: options.strokeColor,
+        strokeWidth: options.strokeWidth,
+        fillColor: options.fillColor,
+        opacity: options.opacity,
+        blendMode: options.blendMode,
+      }),
+      ...options,
+      name,
+      id: newId('tplp'),
+      zIndex: options.zIndex ?? 3,
+      templateSeeded: true,
+    };
+    pathLayers.push(p);
+  };
+
+  const addLabel = (
+    face: CoverFaceId,
+    name: string,
+    text: string,
+    xPct: number,
+    yPct: number,
+    patch: Partial<CoverTextLayer> = {},
+  ) => {
+    textLayers.push({
+      ...createTextLayer(face, text, textCol),
+      id: newId('tplt'),
+      name,
+      xPct,
+      yPct,
+      fontSize: 10.5,
+      letterSpacingEm: 0.16,
+      uppercase: true,
+      fontWeight: '600',
+      opacity: 0.85,
+      zIndex: 14,
+      ...patch,
+      templateSeeded: true,
+    });
+  };
+
+  if (templateId === 'blank') {
+    return { shapeLayers, graphicLayers, pathLayers, textLayers };
   }
 
-  return { shapeLayers, graphicLayers };
+  if (templateId === 'obsidian-foil') {
+    addShape('front', 'double-frame', 'Gilded Outer Plate', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.8, opacity: 0.88, zIndex: 2 });
+    addShape('front', 'circle', 'Medallion Halo', { xPct: 50, yPct: 60, widthPct: 40, heightPct: 26.5, fillColor: accent, strokeColor: accent, strokeWidth: 1.2, opacity: 0.12, zIndex: 2 });
+    addOrnament('front', 'Foil Divider Rule', recolorOrn(0), 50, 51, 44, 5);
+    addOrnament('front', 'Press Compass Crest', recolorOrn(1), 50, 62, 22, 6);
+    addPath('front', 'Bottom Brass Filigree Arc', [
+      { xPct: 16, yPct: 89, pointType: 'smooth', outXPct: 38, outYPct: 86 },
+      { xPct: 50, yPct: 87.5, pointType: 'smooth', inXPct: 38, inYPct: 87.5, outXPct: 62, outYPct: 87.5 },
+      { xPct: 84, yPct: 89, pointType: 'smooth', inXPct: 62, inYPct: 86 },
+    ], { closed: false, strokeColor: accent, strokeWidth: 1.4, fillColor: 'transparent', opacity: 0.72, zIndex: 4 });
+    addShape('back', 'frame', 'Back Foil Rule', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.4, opacity: 0.52, zIndex: 2 });
+    addShape('spine', 'line', 'Spine Brass Band', { xPct: 50, yPct: 14, widthPct: 68, heightPct: 0.8, fillColor: accent, strokeColor: accent, strokeWidth: 2, opacity: 0.85, zIndex: 4 });
+  } else if (templateId === 'ivory-classic') {
+    addShape('front', 'rect', 'Archival Side Margin', { xPct: 4, yPct: 50, widthPct: 10, heightPct: 104, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 1 });
+    addShape('front', 'double-frame', 'Classic Paper Border', { xPct: 53, yPct: 50, widthPct: 80, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.6, opacity: 0.78, zIndex: 2 });
+    addOrnament('front', 'Classic Divider', recolorOrn(0), 53, 50, 42, 5);
+    addOrnament('front', 'Editorial Bookplate', recolorOrn(2), 53, 62, 20, 5);
+    addShape('back', 'rect', 'Back Spine Margin', { xPct: 96, yPct: 50, widthPct: 10, heightPct: 104, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 1 });
+    addShape('back', 'frame', 'Back Paper Border', { xPct: 47, yPct: 50, widthPct: 80, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.4, opacity: 0.55, zIndex: 2 });
+  } else if (templateId === 'art-deco-arch') {
+    addShape('front', 'arch', 'Cathedral Arch Outer', { xPct: 50, yPct: 51, widthPct: 84, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.4, opacity: 0.92, zIndex: 2 });
+    addShape('front', 'arch', 'Cathedral Arch Inner', { xPct: 50, yPct: 52, widthPct: 76, heightPct: 81, fillColor: accent, strokeColor: accent, strokeWidth: 1, opacity: 0.08, zIndex: 2 });
+    addPath('front', 'Deco Horizon Fan', [
+      { xPct: 14, yPct: 68, pointType: 'corner' },
+      { xPct: 50, yPct: 56, pointType: 'smooth', inXPct: 32, inYPct: 56, outXPct: 68, outYPct: 56 },
+      { xPct: 86, yPct: 68, pointType: 'corner' },
+      { xPct: 86, yPct: 92, pointType: 'corner' },
+      { xPct: 14, yPct: 92, pointType: 'corner' },
+    ], { closed: true, strokeColor: accent, strokeWidth: 1.5, fillColor: accent, gradientMode: 'linear', gradientEndColor: bgCol, gradientAngle: 180, opacity: 0.22, zIndex: 2 });
+    addOrnament('front', 'Sunburst Crest', recolorOrn(7), 50, 21, 34, 5);
+    addOrnament('front', 'Deco Divider', recolorOrn(0), 50, 54, 44, 5);
+    addShape('back', 'arch', 'Back Deco Arch', { xPct: 50, yPct: 51, widthPct: 84, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.5, zIndex: 2 });
+  } else if (templateId === 'celestial-astrolabe') {
+    addShape('front', 'circle', 'Cosmic Nebula Glow', { xPct: 50, yPct: 58, widthPct: 66, heightPct: 44, fillColor: accent, gradientEndColor: bgCol, strokeWidth: 0, opacity: 0.14, zIndex: 1 });
+    addPath('front', 'Elliptical Orbit Ring', [
+      { xPct: 10, yPct: 62, pointType: 'smooth', inXPct: 14, inYPct: 50, outXPct: 16, outYPct: 73 },
+      { xPct: 54, yPct: 70, pointType: 'smooth', inXPct: 32, inYPct: 72, outXPct: 76, outYPct: 68 },
+      { xPct: 90, yPct: 54, pointType: 'smooth', inXPct: 92, inYPct: 63, outXPct: 82, outYPct: 45 },
+      { xPct: 46, yPct: 47, pointType: 'smooth', inXPct: 68, inYPct: 45, outXPct: 24, outYPct: 49 },
+    ], { closed: true, strokeColor: accent, strokeWidth: 1.3, strokeDash: 'dashed', fillColor: 'transparent', opacity: 0.72, zIndex: 3 });
+    addShape('front', 'double-frame', 'Starlit Margin', { xPct: 50, yPct: 50, widthPct: 88, heightPct: 90, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.3, opacity: 0.62, zIndex: 2 });
+    addOrnament('front', 'Astrolabe Ring', recolorOrn(4), 50, 58, 38, 5);
+    addOrnament('front', 'Lunar Phase Band', recolorOrn(13), 50, 19, 44, 5);
+    addShape('back', 'frame', 'Back Starlit Rule', { xPct: 50, yPct: 50, widthPct: 88, heightPct: 90, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.2, opacity: 0.45, zIndex: 2 });
+  } else if (templateId === 'botanical-emblem') {
+    addPath('front', 'Botanical Rolling Hills', [
+      { xPct: -6, yPct: 76, pointType: 'smooth', outXPct: 24, outYPct: 69 },
+      { xPct: 48, yPct: 74, pointType: 'smooth', inXPct: 28, inYPct: 70, outXPct: 72, outYPct: 78 },
+      { xPct: 106, yPct: 72, pointType: 'smooth', inXPct: 84, inYPct: 77 },
+      { xPct: 106, yPct: 105, pointType: 'corner' },
+      { xPct: -6, yPct: 105, pointType: 'corner' },
+    ], { closed: true, strokeColor: accent, strokeWidth: 1.5, fillColor: accent, opacity: 0.18, zIndex: 2 });
+    addShape('front', 'frame', 'Garden Rule Border', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.6, opacity: 0.74, zIndex: 2 });
+    addShape('front', 'circle', 'Pressed Leaf Oval', { xPct: 50, yPct: 57, widthPct: 44, heightPct: 29, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.3, opacity: 0.52, zIndex: 3 });
+    addOrnament('front', 'Laurel Wreath', recolorOrn(5), 50, 57, 34, 5);
+    addOrnament('front', 'Botanical Sprig', recolorOrn(8), 50, 57, 15, 6);
+    addShape('back', 'frame', 'Back Botanical Frame', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.3, opacity: 0.5, zIndex: 2 });
+  } else if (templateId === 'noir-thriller') {
+    addPath('front', 'Crimson Diagonal Bleed', [
+      { xPct: 18, yPct: 105, pointType: 'corner' },
+      { xPct: 108, yPct: 38, pointType: 'corner' },
+      { xPct: 108, yPct: 105, pointType: 'corner' },
+    ], { closed: true, strokeColor: accent, strokeWidth: 0, fillColor: accent, opacity: 0.24, zIndex: 2 });
+    addShape('front', 'parallelogram', 'Noir Velocity Slash', { xPct: 68, yPct: 66, widthPct: 72, heightPct: 16, fillColor: accent, strokeWidth: 0, opacity: 0.16, rotationDeg: -22, zIndex: 2 });
+    addShape('front', 'rect', 'Side Tension Stripe', { xPct: 8, yPct: 50, widthPct: 2.4, heightPct: 74, fillColor: accent, strokeWidth: 0, opacity: 0.94, zIndex: 3 });
+    addShape('front', 'line', 'Title Underscore Rule', { xPct: 46, yPct: 52, widthPct: 72, heightPct: 1.6, fillColor: accent, strokeColor: accent, strokeWidth: 3, opacity: 0.95, zIndex: 4 });
+    addShape('back', 'rect', 'Back Noir Stripe', { xPct: 92, yPct: 50, widthPct: 2.4, heightPct: 74, fillColor: accent, strokeWidth: 0, opacity: 0.85, zIndex: 2 });
+  } else if (templateId === 'swiss-grid') {
+    addShape('front', 'rect', 'Swiss Bleed Header Band', { xPct: 50, yPct: 9, widthPct: 104, heightPct: 18, fillColor: accent, strokeWidth: 0, opacity: 0.95, zIndex: 1 });
+    addShape('front', 'rect', 'Swiss Left Grid Pillar', { xPct: 8, yPct: 58, widthPct: 1.6, heightPct: 68, fillColor: textCol, strokeWidth: 0, opacity: 0.32, zIndex: 2 });
+    addShape('front', 'circle', 'Swiss Bauhaus Disk', { xPct: 76, yPct: 64, widthPct: 32, heightPct: 21, fillColor: accent, strokeWidth: 0, opacity: 0.88, zIndex: 3 });
+    addShape('front', 'line', 'Author Grid Rule', { xPct: 50, yPct: 75, widthPct: 80, heightPct: 1.4, fillColor: textCol, strokeColor: textCol, strokeWidth: 2, opacity: 0.72, zIndex: 4 });
+    addLabel('front', 'Swiss Edition Tag', 'MONOGRAPH SERIES', 50, 9, { color: '#ffffff', fontSize: 10, zIndex: 14 });
+    addShape('back', 'rect', 'Back Swiss Band', { xPct: 50, yPct: 9, widthPct: 104, heightPct: 18, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 1 });
+  } else if (templateId === 'imperial-crest') {
+    addShape('front', 'plaque', 'Royal Notched Frame', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.2, opacity: 0.88, zIndex: 2 });
+    addShape('front', 'burst', 'Royal Radiance', { xPct: 50, yPct: 60, widthPct: 48, heightPct: 32, fillColor: accent, strokeColor: accent, strokeWidth: 1, opacity: 0.14, starPoints: 16, starInnerRatio: 0.72, zIndex: 2 });
+    addOrnament('front', 'Sovereign Crown', recolorOrn(11), 50, 20, 26, 5);
+    addOrnament('front', 'Heraldic Shield', recolorOrn(6), 50, 61, 24, 5);
+    addShape('back', 'plaque', 'Back Royal Plaque', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.4, opacity: 0.55, zIndex: 2 });
+  } else if (templateId === 'sci-fi-monolith') {
+    addPath('front', 'Planetary Horizon Curve', [
+      { xPct: -12, yPct: 68, pointType: 'smooth', outXPct: 28, outYPct: 56 },
+      { xPct: 50, yPct: 57, pointType: 'smooth', inXPct: 24, inYPct: 57, outXPct: 76, outYPct: 57 },
+      { xPct: 112, yPct: 68, pointType: 'smooth', inXPct: 72, inYPct: 56 },
+      { xPct: 112, yPct: 104, pointType: 'corner' },
+      { xPct: -12, yPct: 104, pointType: 'corner' },
+    ], { closed: true, strokeColor: accent, strokeWidth: 2, fillColor: accent, gradientMode: 'linear', gradientEndColor: bgCol, gradientAngle: 180, opacity: 0.25, zIndex: 2 });
+    addShape('front', 'octagon', 'Telemetry Ring', { xPct: 50, yPct: 57, widthPct: 50, heightPct: 33, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.8, opacity: 0.78, zIndex: 3 });
+    addShape('front', 'diamond', 'Monolith Core', { xPct: 50, yPct: 57, widthPct: 18, heightPct: 22, fillColor: accent, strokeColor: textCol, strokeWidth: 1.2, opacity: 0.36, zIndex: 4 });
+    addShape('front', 'line', 'Telemetry Crosshair H', { xPct: 50, yPct: 57, widthPct: 76, heightPct: 1, fillColor: accent, strokeColor: accent, strokeWidth: 1, strokeDash: 'dashed', opacity: 0.55, zIndex: 3 });
+    addShape('back', 'line', 'Back Horizon Rule', { xPct: 50, yPct: 72, widthPct: 86, heightPct: 1.2, fillColor: accent, strokeColor: accent, strokeWidth: 1.4, opacity: 0.65, zIndex: 2 });
+  } else if (templateId === 'vintage-manuscript') {
+    addShape('front', 'double-frame', 'Folio Embossed Border', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.86, zIndex: 2 });
+    addShape('front', 'rounded-rect', 'Center Archival Plate', { xPct: 50, yPct: 61, widthPct: 48, heightPct: 26, fillColor: accent, strokeColor: accent, strokeWidth: 1.4, cornerRadius: 8, opacity: 0.14, zIndex: 2 });
+    addOrnament('front', 'Compass Seal', recolorOrn(1), 50, 61, 22, 5);
+    addOrnament('front', 'Wax Seal Stamp', recolorOrn(9), 80, 84, 15, 5);
+    addShape('back', 'double-frame', 'Back Folio Frame', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.52, zIndex: 2 });
+  } else if (templateId === 'editorial-band') {
+    addPath('front', 'Editorial Wave Horizon', [
+      { xPct: -8, yPct: 64, pointType: 'smooth', outXPct: 26, outYPct: 58 },
+      { xPct: 52, yPct: 66, pointType: 'smooth', inXPct: 28, inYPct: 67, outXPct: 76, outYPct: 65 },
+      { xPct: 108, yPct: 60, pointType: 'smooth', inXPct: 82, inYPct: 63 },
+      { xPct: 108, yPct: 104, pointType: 'corner' },
+      { xPct: -8, yPct: 104, pointType: 'corner' },
+    ], { closed: true, strokeColor: accent, strokeWidth: 2, fillColor: accent, opacity: 0.2, zIndex: 2 });
+    addShape('front', 'rect', 'Clean Accent Band', { xPct: 50, yPct: 55, widthPct: 64, heightPct: 1.6, fillColor: accent, strokeWidth: 0, opacity: 0.9, zIndex: 3 });
+    addShape('back', 'line', 'Back Horizon Rule', { xPct: 50, yPct: 18, widthPct: 78, heightPct: 1.5, fillColor: accent, strokeColor: accent, strokeWidth: 1.5, opacity: 0.65, zIndex: 2 });
+  } else if (templateId === 'full-bleed') {
+    addShape('front', 'rect', 'Bottom Contrast Scrim', { xPct: 50, yPct: 82, widthPct: 106, heightPct: 42, fillColor: bgCol, gradientEndColor: accent, gradientAngle: 180, strokeWidth: 0, opacity: 0.45, zIndex: 1 });
+    addShape('front', 'line', 'Editorial Hairline Top', { xPct: 50, yPct: 19, widthPct: 36, heightPct: 1.2, fillColor: accent, strokeColor: accent, strokeWidth: 1.5, opacity: 0.82, zIndex: 3 });
+    addShape('front', 'line', 'Editorial Hairline Bottom', { xPct: 50, yPct: 73, widthPct: 24, heightPct: 1.2, fillColor: accent, strokeColor: accent, strokeWidth: 1.5, opacity: 0.82, zIndex: 3 });
+  } else if (templateId === 'minimal-spine') {
+    addShape('front', 'rect', 'Left Vertical Spine Accent', { xPct: 7, yPct: 50, widthPct: 3.4, heightPct: 104, fillColor: accent, strokeWidth: 0, opacity: 0.94, zIndex: 2 });
+    addShape('front', 'circle', 'Minimal Offset Orb', { xPct: 76, yPct: 66, widthPct: 28, heightPct: 18.5, fillColor: accent, strokeColor: accent, strokeWidth: 1.4, opacity: 0.22, zIndex: 2 });
+    addShape('front', 'line', 'Baseline Grid Line', { xPct: 52, yPct: 74, widthPct: 76, heightPct: 1.2, fillColor: textCol, strokeColor: textCol, strokeWidth: 1.5, opacity: 0.42, zIndex: 3 });
+    addShape('back', 'rect', 'Back Vertical Accent', { xPct: 93, yPct: 50, widthPct: 3.4, heightPct: 104, fillColor: accent, strokeWidth: 0, opacity: 0.85, zIndex: 2 });
+  }
+
+  return { shapeLayers, graphicLayers, pathLayers, textLayers };
 }
 
 export function applyTemplateToCover(
@@ -963,9 +1193,55 @@ export function applyTemplateToCover(
   project?: BookProject,
 ): BookCoverConfig {
   const preset = COVER_TEMPLATES.find((t) => t.id === templateId) ?? COVER_TEMPLATES[0];
-  const deco = buildTemplateDecorations(templateId, preset.accentColor, preset.textColor);
+  const deco = buildTemplateDecorations(templateId, preset.accentColor, preset.textColor, preset.backgroundColor);
   const keptShapes = (cover.shapeLayers ?? []).filter((s) => !s.templateSeeded);
   const keptGraphics = (cover.graphicLayers ?? []).filter((g) => !g.templateSeeded);
+  const keptPaths = (cover.pathLayers ?? []).filter((p) => !p.templateSeeded);
+  const keptText = (cover.textLayers ?? []).filter((t) => !t.templateSeeded);
+
+  const typo = preset.typography ?? {};
+  const align = typo.titleAlign ?? 'center';
+  const sidePadXPct = align === 'left' ? 50 : 50;
+  const elements = cover.elements
+    ? {
+        ...cover.elements,
+        edition: {
+          ...cover.elements.edition,
+          yPct: typo.editionY ?? cover.elements.edition.yPct,
+          xPct: sidePadXPct,
+          align,
+          color: preset.accentColor,
+        },
+        title: {
+          ...cover.elements.title,
+          yPct: typo.titleY ?? cover.elements.title.yPct,
+          xPct: sidePadXPct,
+          align,
+          fontSize: typo.titleSize ?? cover.elements.title.fontSize,
+          fontWeight: typo.titleWeight ?? cover.elements.title.fontWeight,
+          letterSpacingEm: typo.titleTrackingEm ?? cover.elements.title.letterSpacingEm,
+          color: preset.textColor,
+        },
+        subtitle: {
+          ...cover.elements.subtitle,
+          yPct: typo.subtitleY ?? cover.elements.subtitle.yPct,
+          xPct: sidePadXPct,
+          align,
+          fontSize: typo.subtitleSize ?? cover.elements.subtitle.fontSize,
+          color: preset.textColor,
+        },
+        author: {
+          ...cover.elements.author,
+          yPct: typo.authorY ?? cover.elements.author.yPct,
+          xPct: sidePadXPct,
+          align,
+          fontSize: typo.authorSize ?? cover.elements.author.fontSize,
+          uppercase: typo.authorUppercase ?? cover.elements.author.uppercase,
+          color: preset.textColor,
+        },
+      }
+    : undefined;
+
   return ensureCoverDefaults(
     {
       ...cover,
@@ -978,8 +1254,11 @@ export function applyTemplateToCover(
       bgGradientAngle: preset.bgGradientAngle ?? 155,
       accentColor: preset.accentColor,
       textColor: preset.textColor,
+      ...(elements ? { elements } : {}),
       shapeLayers: [...deco.shapeLayers, ...keptShapes],
       graphicLayers: [...deco.graphicLayers, ...keptGraphics],
+      pathLayers: [...deco.pathLayers, ...keptPaths],
+      textLayers: [...deco.textLayers, ...keptText],
     },
     project,
   );

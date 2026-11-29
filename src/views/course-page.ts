@@ -636,10 +636,10 @@ export function renderCoursePageView(container: HTMLElement, actions: AppActions
         {
           className: 'bv-btn',
           attrs: { type: 'button' },
-          on: { click: () => actions.returnToWriting() },
+          on: { click: () => actions.goBack() },
         },
-        icon('quill', 13),
-        'Back to Book',
+        icon('arrow-left', 13),
+        'Go Back',
       ),
       createAppThemeButton(actions),
     ),

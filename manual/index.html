@@ -1,46 +1,114 @@
 <!doctype html>
 <html lang="en" data-theme="ivory">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#f6f4ef" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self' tauri: ipc:; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws://localhost:* ipc: tauri:; object-src 'none'; base-uri 'self'; form-action 'self';"
-    />
-    <title>Help, Course &amp; Reference Manual — Quillvibe</title>
-    <meta
-      name="description"
-      content="Complete searchable Quillvibe reference manual covering every control slider, icon legend, keyboard shortcuts, file formats (.qv, .qvdesign, .docx), and Book Writing Course modules."
-    />
-    <meta name="robots" content="index, follow" />
-    <link rel="canonical" href="https://quillvibe.jhonrey.com/manual" />
-    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <link rel="icon" href="/favicon.ico" />
-    <style>
-      #qv-boot-splash { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #f6f4ef; color: #16181f; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; transition: opacity 220ms ease, visibility 220ms ease; }
-      @media (prefers-color-scheme: dark) { #qv-boot-splash { background: #0d0e12; color: #f3efe6; } #qv-boot-splash .qv-boot-sub { color: #9ba0ad; } #qv-boot-splash .qv-boot-track { background: rgba(255,255,255,0.12); } }
-      #qv-boot-splash.is-leaving { opacity: 0; visibility: hidden; pointer-events: none; }
-      #qv-boot-splash .qv-boot-title { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
-      #qv-boot-splash .qv-boot-sub { font-size: 12.5px; color: #5c606b; }
-      #qv-boot-splash .qv-boot-track { width: 148px; height: 3px; border-radius: 999px; background: rgba(22,24,31,0.12); overflow: hidden; }
-      #qv-boot-splash .qv-boot-fill { width: 44%; height: 100%; border-radius: 999px; background: #b9893e; animation: qvBootSlide 1.15s cubic-bezier(0.4,0,0.2,1) infinite; }
-      @keyframes qvBootSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
-    </style>
-  </head>
-  <body>
-    <div id="qv-boot-splash" role="status" aria-label="Loading Quillvibe Manual">
-      <div class="qv-boot-title">Quillvibe Manual</div>
-      <div class="qv-boot-sub">Loading searchable controls, shortcuts &amp; guides…</div>
-      <div class="qv-boot-track"><div class="qv-boot-fill"></div></div>
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#f6f4ef" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self' tauri: ipc:; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws://localhost:* ipc: tauri:; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <title>Help, Course &amp; Reference Manual — Quillvibe</title>
+  <meta name="description"
+    content="Complete searchable Quillvibe reference manual covering every control slider, icon legend, keyboard shortcuts, file formats (.qv, .qvdesign, .docx), and Book Writing Course modules." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://quillvibe.jhonrey.com/manual" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="icon" href="/favicon.ico" />
+  <style>
+    #qv-boot-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #f6f4ef;
+      color: #16181f;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      transition: opacity 220ms ease, visibility 220ms ease;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      #qv-boot-splash {
+        background: #0d0e12;
+        color: #f3efe6;
+      }
+
+      #qv-boot-splash .qv-boot-sub {
+        color: #9ba0ad;
+      }
+
+      #qv-boot-splash .qv-boot-track {
+        background: rgba(255, 255, 255, 0.12);
+      }
+    }
+
+    #qv-boot-splash.is-leaving {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    #qv-boot-splash .qv-boot-title {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    #qv-boot-splash .qv-boot-sub {
+      font-size: 12.5px;
+      color: #5c606b;
+    }
+
+    #qv-boot-splash .qv-boot-track {
+      width: 148px;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(22, 24, 31, 0.12);
+      overflow: hidden;
+    }
+
+    #qv-boot-splash .qv-boot-fill {
+      width: 44%;
+      height: 100%;
+      border-radius: 999px;
+      background: #b9893e;
+      animation: qvBootSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    @keyframes qvBootSlide {
+      0% {
+        transform: translateX(-110%);
+      }
+
+      100% {
+        transform: translateX(260%);
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div id="qv-boot-splash" role="status" aria-label="Loading Quillvibe Manual">
+    <div class="qv-boot-title">Quillvibe Manual</div>
+    <div class="qv-boot-sub">Loading searchable controls, shortcuts &amp; guides…</div>
+    <div class="qv-boot-track">
+      <div class="qv-boot-fill"></div>
     </div>
-    <div id="app">
-      <main style="max-width:860px;margin:0 auto;padding:32px 20px;font-family:Georgia,serif;color:#181a20">
-        <h1>Help, Course &amp; Reference Manual — Quillvibe</h1>
-        <p>Searchable guide to all Quillvibe controls, keyboard shortcuts, protected file formats (.qv, .qvbible, .qvscene, .qvstyle, .qvdesign), and .docx exports.</p>
-        <p><a href="https://quillvibe.jhonrey.com/write">Back to Writing</a> | <a href="https://quillvibe.jhonrey.com/course">Book Writing Course</a> | <a href="https://quillvibe.jhonrey.com/help">FAQ &amp; Error Codes</a></p>
-      </main>
-    </div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+  </div>
+  <div id="app">
+    <main style="max-width:860px;margin:0 auto;padding:32px 20px;font-family:Georgia,serif;color:#181a20">
+      <h1>Help, Course &amp; Reference Manual — Quillvibe</h1>
+      <p>Searchable guide to all Quillvibe controls, keyboard shortcuts, protected file formats (.qv, .qvbible,
+        .qvscene, .qvstyle, .qvdesign), and .docx exports.</p>
+      <p><a href="https://quillvibe.jhonrey.com/write">Go Back</a> | <a href="https://quillvibe.jhonrey.com/course">Book
+          Writing Course</a> | <a href="https://quillvibe.jhonrey.com/help">FAQ &amp; Error Codes</a></p>
+    </main>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
 </html>

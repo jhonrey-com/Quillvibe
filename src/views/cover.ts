@@ -1,4 +1,5 @@
 import type { AppActions } from '../core/app-context';
+import { normalizeIsbn13 } from '../core/barcode-qr';
 import {
   exportCoverDataUrlDownload,
   exportGenericFile,
@@ -506,50 +507,111 @@ function buildTemplateSwatchThumb(preset: (typeof COVER_TEMPLATES)[number]): HTM
     },
   });
 
-  const miniSvg = svgEl('svg', { viewBox: '0 0 36 52', width: 36, height: 52, fill: 'none' });
+  const miniSvg = svgEl('svg', { viewBox: '0 0 80 120', width: 80, height: 120, fill: 'none' });
+  miniSvg.style.width = '100%';
+  miniSvg.style.height = '100%';
+  miniSvg.style.display = 'block';
+  const a = preset.accentColor;
+  const t = preset.textColor;
+  const isLeft = preset.typography?.titleAlign === 'left';
+
   if (preset.id === 'blank') {
     miniSvg.appendChild(
-      svgEl('rect', { x: 5, y: 5, width: 26, height: 42, stroke: 'currentColor', 'stroke-opacity': 0.35, 'stroke-dasharray': '2 2', 'stroke-width': 1 }),
+      svgEl('rect', { x: 8, y: 8, width: 64, height: 104, rx: 2, stroke: 'currentColor', 'stroke-opacity': 0.35, 'stroke-dasharray': '3 3', 'stroke-width': 1.2 }),
     );
   } else {
-    if (preset.id === 'art-deco-arch') {
-      miniSvg.appendChild(svgEl('path', { d: 'M5 46V16a13 13 0 0 1 26 0v30Z', stroke: preset.accentColor, 'stroke-width': 1.2 }));
+    if (preset.id === 'obsidian-foil') {
+      miniSvg.append(
+        svgEl('rect', { x: 6, y: 6, width: 68, height: 108, stroke: a, 'stroke-width': 1.4 }),
+        svgEl('rect', { x: 9, y: 9, width: 62, height: 102, stroke: a, 'stroke-opacity': 0.45, 'stroke-width': 0.8 }),
+        svgEl('circle', { cx: 40, cy: 73, r: 15, fill: a, 'fill-opacity': 0.14, stroke: a, 'stroke-width': 0.9 }),
+        svgEl('polygon', { points: '40,61 43,70 52,73 43,76 40,85 37,76 28,73 37,70', stroke: a, 'stroke-width': 1 }),
+      );
+    } else if (preset.id === 'ivory-classic') {
+      miniSvg.append(
+        svgEl('rect', { x: 0, y: 0, width: 8, height: 120, fill: a }),
+        svgEl('rect', { x: 13, y: 7, width: 60, height: 106, stroke: a, 'stroke-width': 1.2 }),
+        svgEl('rect', { x: 32, y: 67, width: 20, height: 18, rx: 3, stroke: a, 'stroke-width': 1.1 }),
+      );
+    } else if (preset.id === 'art-deco-arch') {
+      miniSvg.append(
+        svgEl('path', { d: 'M9 112V38a31 31 0 0 1 62 0v74Z', stroke: a, 'stroke-width': 1.5 }),
+        svgEl('path', { d: 'M14 108V42a26 26 0 0 1 52 0v66Z', fill: a, 'fill-opacity': 0.12, stroke: a, 'stroke-width': 0.8 }),
+        svgEl('path', { d: 'M14 84Q40 65 66 84V108H14Z', fill: a, 'fill-opacity': 0.25 }),
+      );
     } else if (preset.id === 'celestial-astrolabe') {
       miniSvg.append(
-        svgEl('circle', { cx: 18, cy: 30, r: 9, stroke: preset.accentColor, 'stroke-width': 1 }),
-        svgEl('circle', { cx: 18, cy: 30, r: 5, stroke: preset.textColor, 'stroke-width': 0.8 }),
+        svgEl('circle', { cx: 40, cy: 70, r: 22, fill: a, 'fill-opacity': 0.12 }),
+        svgEl('ellipse', { cx: 40, cy: 70, rx: 31, ry: 12, transform: 'rotate(-16 40 70)', stroke: a, 'stroke-dasharray': '2 2', 'stroke-width': 1 }),
+        svgEl('circle', { cx: 40, cy: 70, r: 14, stroke: a, 'stroke-width': 1.2 }),
+        svgEl('circle', { cx: 40, cy: 70, r: 4, fill: a }),
+      );
+    } else if (preset.id === 'botanical-emblem') {
+      miniSvg.append(
+        svgEl('path', { d: 'M0 88Q24 78 42 86T80 82V120H0Z', fill: a, 'fill-opacity': 0.22 }),
+        svgEl('rect', { x: 6, y: 6, width: 68, height: 108, stroke: a, 'stroke-width': 1.2 }),
+        svgEl('circle', { cx: 40, cy: 68, r: 16, stroke: a, 'stroke-width': 1 }),
+        svgEl('path', { d: 'M40 55C34 62 34 74 40 81C46 74 46 62 40 55Z', fill: a, 'fill-opacity': 0.65 }),
       );
     } else if (preset.id === 'noir-thriller') {
       miniSvg.append(
-        svgEl('polygon', { points: '36,20 36,52 12,52', fill: preset.accentColor, 'fill-opacity': 0.45 }),
-        svgEl('line', { x1: 5, y1: 27, x2: 31, y2: 27, stroke: preset.accentColor, 'stroke-width': 1.8 }),
+        svgEl('polygon', { points: '80,44 80,120 14,120', fill: a, 'fill-opacity': 0.34 }),
+        svgEl('rect', { x: 6, y: 16, width: 2.5, height: 86, fill: a }),
+        svgEl('rect', { x: 14, y: 58, width: 52, height: 2.5, fill: a }),
       );
     } else if (preset.id === 'swiss-grid') {
       miniSvg.append(
-        svgEl('rect', { x: 4, y: 6, width: 28, height: 4, fill: preset.accentColor }),
-        svgEl('line', { x1: 4, y1: 37, x2: 32, y2: 37, stroke: preset.textColor, 'stroke-width': 1.2 }),
+        svgEl('rect', { x: 0, y: 0, width: 80, height: 21, fill: a }),
+        svgEl('rect', { x: 7, y: 26, width: 1.8, height: 84, fill: t, 'fill-opacity': 0.3 }),
+        svgEl('circle', { cx: 60, cy: 78, r: 12, fill: a }),
+        svgEl('line', { x1: 12, y1: 94, x2: 72, y2: 94, stroke: t, 'stroke-width': 1.4 }),
       );
     } else if (preset.id === 'imperial-crest') {
       miniSvg.append(
-        svgEl('polygon', { points: '8,4 28,4 32,8 32,44 28,48 8,48 4,44 4,8', stroke: preset.accentColor, 'stroke-width': 1.1 }),
-        svgEl('path', { d: 'M12 28h12v7l-6 5-6-5v-7z', stroke: preset.accentColor, 'stroke-width': 1.1 }),
+        svgEl('polygon', { points: '15,6 65,6 73,14 73,106 65,114 15,114 7,106 7,14', stroke: a, 'stroke-width': 1.3 }),
+        svgEl('circle', { cx: 40, cy: 72, r: 18, fill: a, 'fill-opacity': 0.16 }),
+        svgEl('path', { d: 'M29 62h22v14l-11 9-11-9V62Z', stroke: a, 'stroke-width': 1.4 }),
       );
     } else if (preset.id === 'sci-fi-monolith') {
       miniSvg.append(
-        svgEl('circle', { cx: 18, cy: 29, r: 8, stroke: preset.accentColor, 'stroke-width': 1.1 }),
-        svgEl('polygon', { points: '18,23 22,29 18,35 14,29', fill: preset.accentColor, 'fill-opacity': 0.6 }),
+        svgEl('path', { d: 'M0 80Q40 60 80 80V120H0Z', fill: a, 'fill-opacity': 0.28, stroke: a, 'stroke-width': 1.2 }),
+        svgEl('polygon', { points: '28,55 52,55 58,64 58,76 52,85 28,85 22,76 22,64', stroke: a, 'stroke-width': 1.2 }),
+        svgEl('polygon', { points: '40,60 47,70 40,80 33,70', fill: a, 'fill-opacity': 0.65 }),
       );
-    } else if (preset.id === 'minimal-spine') {
-      miniSvg.appendChild(svgEl('rect', { x: 4, y: 5, width: 2.5, height: 42, fill: preset.accentColor }));
+    } else if (preset.id === 'vintage-manuscript') {
+      miniSvg.append(
+        svgEl('rect', { x: 7, y: 7, width: 66, height: 106, stroke: a, 'stroke-width': 1.4 }),
+        svgEl('rect', { x: 22, y: 61, width: 36, height: 28, rx: 4, fill: a, 'fill-opacity': 0.18, stroke: a, 'stroke-width': 1 }),
+        svgEl('circle', { cx: 63, cy: 99, r: 6, stroke: a, 'stroke-width': 1.2 }),
+      );
     } else if (preset.id === 'editorial-band') {
-      miniSvg.appendChild(svgEl('rect', { x: 0, y: 31, width: 36, height: 3, fill: preset.accentColor }));
+      miniSvg.append(
+        svgEl('path', { d: 'M0 78Q28 68 50 78T80 73V120H0Z', fill: a, 'fill-opacity': 0.22, stroke: a, 'stroke-width': 1.2 }),
+        svgEl('rect', { x: 16, y: 63, width: 48, height: 2.2, fill: a }),
+      );
+    } else if (preset.id === 'full-bleed') {
+      miniSvg.append(
+        svgEl('rect', { x: 0, y: 72, width: 80, height: 48, fill: '#000000', 'fill-opacity': 0.35 }),
+        svgEl('line', { x1: 26, y1: 23, x2: 54, y2: 23, stroke: a, 'stroke-width': 1.3 }),
+        svgEl('line', { x1: 30, y1: 88, x2: 50, y2: 88, stroke: a, 'stroke-width': 1.3 }),
+      );
     } else {
-      miniSvg.appendChild(svgEl('rect', { x: 4, y: 4, width: 28, height: 44, stroke: preset.accentColor, 'stroke-width': 1.1 }));
+      miniSvg.append(
+        svgEl('rect', { x: 5, y: 0, width: 3.5, height: 120, fill: a }),
+        svgEl('circle', { cx: 60, cy: 78, r: 11, fill: a, 'fill-opacity': 0.25, stroke: a, 'stroke-width': 1 }),
+        svgEl('line', { x1: 15, y1: 90, x2: 72, y2: 90, stroke: t, 'stroke-opacity': 0.45, 'stroke-width': 1.2 }),
+      );
     }
+
+    const tx = isLeft ? 15 : 40;
+    const w1 = isLeft ? 48 : 50;
+    const x1 = isLeft ? tx : tx - w1 / 2;
+    const w2 = isLeft ? 34 : 32;
+    const x2 = isLeft ? tx : tx - w2 / 2;
     miniSvg.append(
-      svgEl('line', { x1: 9, y1: 14, x2: 27, y2: 14, stroke: preset.textColor, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
-      svgEl('line', { x1: 12, y1: 19, x2: 24, y2: 19, stroke: preset.textColor, 'stroke-opacity': 0.7, 'stroke-width': 1.4, 'stroke-linecap': 'round' }),
-      svgEl('line', { x1: 11, y1: 42, x2: 25, y2: 42, stroke: preset.textColor, 'stroke-opacity': 0.85, 'stroke-width': 1.4, 'stroke-linecap': 'round' }),
+      svgEl('rect', { x: x1, y: 31, width: w1, height: 4.5, rx: 1.5, fill: t }),
+      svgEl('rect', { x: x2, y: 39, width: w2, height: 3, rx: 1.2, fill: t, 'fill-opacity': 0.65 }),
+      svgEl('rect', { x: isLeft ? tx : tx - 14, y: 97, width: 28, height: 2.5, rx: 1, fill: t, 'fill-opacity': 0.85 }),
     );
   }
   thumb.appendChild(miniSvg);
@@ -1212,7 +1274,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             },
           },
           buildTemplateSwatchThumb(preset),
-          el('span', { className: 'qv-swatch-name', text: preset.label }),
+          el('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1px', width: '100%' } },
+            el('span', { className: 'qv-swatch-name', text: preset.label }),
+            el('span', { className: 'qv-swatch-cat', text: preset.category }),
+          ),
         ),
       );
     }
@@ -5674,8 +5739,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
     if (activeSelectionKind === 'barcode' && cover.barcode) {
       const bc = cover.barcode;
-      const bcPatch = (patch: Partial<CoverBarcodeConfig>, rerender = true, pushUndo = true) =>
-        mutateCover(actions, (c) => ({ ...c, showBarcodeBox: patch.visible ?? bc.visible, barcode: { ...(c.barcode ?? bc), ...patch } }), rerender, pushUndo);
+      let latestBc = bc;
+      const syncLiveBarcodePreview = (nextBc: CoverBarcodeConfig) => {
+        const liveUrl = encodeSvgStringToDataUrl(buildScannerCodeSvgMarkup(nextBc));
+        container.querySelectorAll<HTMLImageElement>('.qv-cover-barcode-node img').forEach((imgEl) => {
+          imgEl.src = liveUrl;
+        });
+      };
+      const bcPatch = (patch: Partial<CoverBarcodeConfig>, rerender = true, pushUndo = true) => {
+        latestBc = { ...latestBc, ...patch };
+        if (!rerender) syncLiveBarcodePreview(latestBc);
+        mutateCover(actions, (c) => ({ ...c, showBarcodeBox: patch.visible ?? latestBc.visible, barcode: { ...(c.barcode ?? latestBc), ...patch } }), rerender, pushUndo);
+      };
 
       const kindSel = el(
         'select',
@@ -5692,25 +5767,88 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         el('option', { text: 'Front Cover', attrs: { value: 'front', selected: bc.face === 'front' } }),
         el('option', { text: 'Spine', attrs: { value: 'spine', selected: bc.face === 'spine' } }),
       );
+
+      const isIsbnMode = bc.kind === 'isbn-13' || bc.kind === 'isbn-13-price';
+      const isbnStatusEl = el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginTop: '4px' } });
+      const renderIsbnStatus = (rawDigits: string) => {
+        if (!isIsbnMode) return;
+        isbnStatusEl.textContent = '';
+        const info = normalizeIsbn13(rawDigits);
+        const digitCount = rawDigits.replace(/[^0-9]/g, '').length;
+        if (digitCount < 10) {
+          isbnStatusEl.appendChild(el('span', { className: 'bv-mono-tag', text: `Enter 10, 12, or 13 digits (${digitCount})` }));
+          return;
+        }
+        if (info.isValidCheckDigit) {
+          isbnStatusEl.appendChild(
+            el('span', {
+              className: 'bv-mono-tag',
+              style: { color: 'var(--accent-emerald, #56b385)' },
+              text: `Valid ISBN-13 (${info.formatted})`,
+            }),
+          );
+        } else {
+          isbnStatusEl.append(
+            el('span', {
+              className: 'bv-mono-tag',
+              style: { color: 'var(--accent-amber, #d69c4f)' },
+              text: `Check digit is ${info.actualCheckDigit}, expected ${info.expectedCheckDigit}`,
+            }),
+            el('button', {
+              className: 'bv-mini-btn',
+              text: 'Fix Check Digit',
+              attrs: { type: 'button' },
+              on: {
+                mousedown: (e) => e.preventDefault(),
+                click: () => {
+                  codeIn.value = info.formatted;
+                  bcPatch({ codeText: info.formatted });
+                },
+              },
+            }),
+          );
+        }
+      };
+      renderIsbnStatus(bc.codeText);
+
       const codeIn = el('input', {
         className: 'bv-input',
-        attrs: { type: 'text', value: bc.codeText },
-        on: { change: () => bcPatch({ codeText: codeIn.value }) },
+        attrs: {
+          type: 'text',
+          value: bc.codeText,
+          placeholder: isIsbnMode ? '978-0-306-40615-7' : 'QUILLVIBE-01',
+        },
+        on: {
+          input: () => {
+            renderIsbnStatus(codeIn.value);
+            bcPatch({ codeText: codeIn.value }, false, false);
+          },
+          change: () => bcPatch({ codeText: codeIn.value }, true, true),
+        },
       });
       const priceIn = el('input', {
         className: 'bv-input',
-        attrs: { type: 'text', value: bc.priceAddon || '51999', placeholder: 'e.g. 51999' },
-        on: { change: () => bcPatch({ priceAddon: priceIn.value }) },
+        attrs: { type: 'text', value: bc.priceAddon || '51999', placeholder: 'e.g. 51999 ($19.99 USD)' },
+        on: {
+          input: () => bcPatch({ priceAddon: priceIn.value }, false, false),
+          change: () => bcPatch({ priceAddon: priceIn.value }, true, true),
+        },
       });
       const qrIn = el('input', {
         className: 'bv-input',
-        attrs: { type: 'url', value: bc.qrUrl || '', placeholder: 'https://quillvibe.jhonrey.com' },
-        on: { change: () => bcPatch({ qrUrl: qrIn.value }) },
+        attrs: { type: 'text', value: bc.qrUrl || '', placeholder: 'https://quillvibe.jhonrey.com' },
+        on: {
+          input: () => bcPatch({ qrUrl: qrIn.value }, false, false),
+          change: () => bcPatch({ qrUrl: qrIn.value }, true, true),
+        },
       });
       const topLblIn = el('input', {
         className: 'bv-input',
-        attrs: { type: 'text', value: bc.labelText || '', placeholder: 'Optional caption above bars' },
-        on: { change: () => bcPatch({ labelText: topLblIn.value }) },
+        attrs: { type: 'text', value: bc.labelText || '', placeholder: 'Optional caption above code' },
+        on: {
+          input: () => bcPatch({ labelText: topLblIn.value }, false, false),
+          change: () => bcPatch({ labelText: topLblIn.value }, true, true),
+        },
       });
       const showDigitsChk = el('input', {
         className: 'bv-lever',
@@ -5739,9 +5877,20 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         el('span', { className: 'bv-panel-title', text: 'Scanner & Barcode' }),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Code Type' }), kindSel),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Placement Face' }), faceSel),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'ISBN / Code Digits' }), codeIn),
-        ...(bc.kind === 'isbn-13-price' ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: '5-Digit Price Add-On' }), priceIn)] : []),
-        ...(bc.kind === 'qr-code' ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'QR Destination URL / Text' }), qrIn)] : []),
+        ...(bc.kind === 'qr-code'
+          ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'QR Content / URL' }), qrIn)]
+          : [
+              el(
+                'div',
+                { className: 'bv-field' },
+                el('label', { className: 'bv-label', text: isIsbnMode ? 'ISBN-13 / Digits' : 'Code 128 Content' }),
+                codeIn,
+                ...(isIsbnMode ? [isbnStatusEl] : []),
+              ),
+              ...(bc.kind === 'isbn-13-price'
+                ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: '5-Digit Price Add-On' }), priceIn)]
+                : []),
+            ]),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Top Label (Optional)' }), topLblIn),
         geomRow(bc.xPct, bc.yPct, bc.widthPct, bc.rotationDeg, (p) => bcPatch(p)),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Height (${bc.heightPct}%)` }), el('input', {

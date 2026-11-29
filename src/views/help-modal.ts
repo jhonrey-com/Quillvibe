@@ -99,7 +99,7 @@ export function renderManualPageView(container: HTMLElement, actions: AppActions
   const bodyWrap = el('div', { className: 'qv-manual-page-content' });
 
   const closeModal = () => {
-    actions.returnToWriting();
+    actions.goBack();
   };
 
 const MANUAL_TAB_ICONS: Record<HelpTab, IconName> = {
@@ -772,8 +772,8 @@ const renderTabs = () => {
           attrs: { type: 'button' },
           on: { click: closeModal },
         },
-        icon('draft-sheet', 14),
-        'Back to Writing',
+        icon('arrow-left', 14),
+        'Go Back',
       ),
       el('h1', { text: 'Manual', style: { margin: '0', fontSize: '20px', fontWeight: '600' } }),
     ),

@@ -707,6 +707,7 @@ export interface CoverPathLayer {
   visible?: boolean;
   groupId?: string;
   zIndex?: number;
+  templateSeeded?: boolean;
 }
 
 export interface CoverReviewComment {

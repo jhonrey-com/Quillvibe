@@ -446,10 +446,10 @@ export function renderHelpPageView(container: HTMLElement, actions: AppActions):
           {
             className: 'bv-btn',
             attrs: { type: 'button' },
-            on: { click: () => actions.returnToWriting() },
+            on: { click: () => actions.goBack() },
           },
-          icon('quill', 14),
-          'Back to Writing',
+          icon('arrow-left', 14),
+          'Go Back',
         ),
         createAppThemeButton(actions),
       ),

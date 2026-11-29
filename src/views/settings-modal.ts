@@ -168,16 +168,25 @@ function showUpdateCheckDialog(actions: AppActions): void {
 
   const platformLine = el('div', {
     className: 'bv-mono-tag',
-    text: `Installed: v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}) — ${isTauriRuntime() ? 'Desktop App' : 'Web Studio'}`,
+    text: `Installed v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT})`,
+  });
+  const channelBadge = el('span', {
+    className: 'bv-mono-tag',
+    text: isTauriRuntime() ? 'Desktop Package' : 'Web Studio',
   });
   const statusPill = el('span', {
     className: 'qv-update-status-pill is-checking',
-    text: 'Checking GitHub Releases…',
+    text: 'Checking Releases',
   });
+  const progressBar = el('div', { className: 'qv-update-progress-track' }, el('div', { className: 'qv-update-progress-fill is-indeterminate' }));
   const statusText = el('p', {
     className: 'bv-label',
     style: { margin: '0' },
-    text: 'Contacting official jhonrey.com release channel…',
+    text: 'Checking official jhonrey.com release packages…',
+  });
+  const packageRow = el('div', {
+    className: 'qv-update-package-row',
+    style: { display: 'none' },
   });
   const notesBox = el('div', {
     className: 'qv-update-notes-scroll',
@@ -208,34 +217,37 @@ function showUpdateCheckDialog(actions: AppActions): void {
       },
       style: { display: 'none', textDecoration: 'none' },
     },
-    'All Release Files',
+    'All Packages',
   );
 
   const close = () => backdrop.remove();
   const heroCard = el(
     'div',
     { className: 'qv-update-hero' },
-    el('div', { className: 'qv-update-logo-box' }, quillvibeLogo(34)),
+    el('div', { className: 'qv-update-logo-mark' }, quillvibeLogo(44)),
     el(
       'div',
       { className: 'qv-update-hero-meta' },
-      el('strong', { text: 'Quillvibe', style: { fontSize: '15px', letterSpacing: '-0.01em' } }),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('strong', { text: 'Quillvibe', style: { fontSize: '16px', letterSpacing: '-0.02em' } }),
+        channelBadge,
+      ),
       platformLine,
-      statusPill,
     ),
+    statusPill,
   );
 
   const modal = el(
     'div',
     {
-      className: 'bv-modal',
-      style: { maxWidth: '560px' },
-      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Quillvibe Software Updates' },
+      className: 'bv-modal qv-update-modal',
+      style: { maxWidth: '580px' },
+      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Quillvibe Installer & Updates' },
     },
     el(
       'div',
       { className: 'bv-panel-head' },
-      el('span', { className: 'bv-panel-title', text: 'Quillvibe Software Updates' }),
+      el('span', { className: 'bv-panel-title', text: 'Quillvibe Installer & Updates' }),
       el('button', {
         className: 'bv-mini-btn',
         text: 'Close',
@@ -247,7 +259,9 @@ function showUpdateCheckDialog(actions: AppActions): void {
       'div',
       { className: 'bv-modal-body', style: { gap: '12px' } },
       heroCard,
+      progressBar,
       statusText,
+      packageRow,
       notesBox,
       el(
         'div',
@@ -279,6 +293,14 @@ function showUpdateCheckDialog(actions: AppActions): void {
   );
   document.body.appendChild(backdrop);
 
+  const finishProgress = () => {
+    const fill = progressBar.querySelector<HTMLElement>('.qv-update-progress-fill');
+    if (fill) {
+      fill.classList.remove('is-indeterminate');
+      fill.style.width = '100%';
+    }
+  };
+
   const runtimePromise = getDesktopRuntimeInfo().catch(() => null);
   const releasePromise = fetch('https://api.github.com/repos/jhonrey-com/Quillvibe/releases/latest', {
     headers: { Accept: 'application/vnd.github+json' },
@@ -295,11 +317,12 @@ function showUpdateCheckDialog(actions: AppActions): void {
 
   Promise.all([runtimePromise, releasePromise])
     .then(([runtime, data]) => {
+      finishProgress();
       const detectedOs =
         runtime?.os ||
         (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : 'windows');
       if (runtime) {
-        platformLine.textContent = `Installed: v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}) — ${runtime.os} ${runtime.arch}`;
+        channelBadge.textContent = `${runtime.os} ${runtime.arch}`;
       }
 
       const latestTag = (data.tag_name || '').replace(/^v/i, '').trim() || CURRENT_QUILLVIBE_VERSION;
@@ -309,27 +332,31 @@ function showUpdateCheckDialog(actions: AppActions): void {
       statusPill.classList.remove('is-checking');
       if (cmp > 0) {
         statusPill.classList.add('is-available');
-        statusPill.textContent = `Update Available: v${latestTag}`;
-        statusText.textContent = `Quillvibe v${latestTag} is ready to install (you are on v${CURRENT_QUILLVIBE_VERSION}).`;
+        statusPill.textContent = `Update Ready: v${latestTag}`;
+        statusText.textContent = `Quillvibe v${latestTag} is ready to install over v${CURRENT_QUILLVIBE_VERSION}. Saved books and preferences remain intact.`;
       } else if (cmp < 0 || isPrereleaseVersion(CURRENT_QUILLVIBE_VERSION)) {
         statusPill.classList.add('is-ok');
-        statusPill.textContent = `Pre-Release Build: v${CURRENT_QUILLVIBE_VERSION}`;
-        statusText.textContent = `Quillvibe v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}) is ahead of public release v${latestTag}.`;
+        statusPill.textContent = `Pre-Release v${CURRENT_QUILLVIBE_VERSION}`;
+        statusText.textContent = `Running v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}) ahead of public release v${latestTag}.`;
       } else {
         statusPill.classList.add('is-ok');
-        statusPill.textContent = `Up to Date: v${CURRENT_QUILLVIBE_VERSION}`;
-        statusText.textContent = 'You are running the latest verified release of Quillvibe.';
+        statusPill.textContent = `Up to Date`;
+        statusText.textContent = `Running Quillvibe v${CURRENT_QUILLVIBE_VERSION}, matching the latest public installer.`;
       }
 
       const matchedAsset = pickInstallerAssetForPlatform(data.assets ?? [], detectedOs);
       if (matchedAsset?.browser_download_url && matchedAsset.name) {
         directDownloadBtn.setAttribute('href', matchedAsset.browser_download_url);
         const sizeLabel = formatByteSize(matchedAsset.size);
+        packageRow.style.display = 'flex';
+        packageRow.replaceChildren(
+          el('span', { className: 'bv-mono-tag', text: matchedAsset.name }),
+          ...(sizeLabel ? [el('span', { className: 'bv-mono-tag', text: sizeLabel })] : []),
+          el('span', { className: 'bv-label', text: 'Preserves books & settings', style: { margin: '0 0 0 auto' } }),
+        );
         const labelSpan = directDownloadBtn.querySelector('span');
         if (labelSpan) {
-          labelSpan.textContent = sizeLabel
-            ? `Download ${matchedAsset.name} (${sizeLabel})`
-            : `Download ${matchedAsset.name}`;
+          labelSpan.textContent = cmp > 0 ? `Install Update v${latestTag}` : `Download ${matchedAsset.name}`;
         }
         directDownloadBtn.style.display = 'inline-flex';
       } else if (data.html_url) {
@@ -357,9 +384,10 @@ function showUpdateCheckDialog(actions: AppActions): void {
       );
     })
     .catch(() => {
+      finishProgress();
       statusPill.classList.remove('is-checking');
-      statusPill.textContent = 'Offline / Unreachable';
-      statusText.textContent = `Installed build: v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}). Unable to reach GitHub Releases right now—you can open the downloads page manually below.`;
+      statusPill.textContent = 'Offline';
+      statusText.textContent = `Installed build v${CURRENT_QUILLVIBE_VERSION} (${APP_COMMIT}). Release check requires an active connection.`;
       allReleasesBtn.style.display = 'inline-flex';
     });
 }
@@ -382,7 +410,7 @@ export function renderSettingsPageView(container: HTMLElement, actions: AppActio
   const bodyWrap = el('div', { className: 'qv-settings-page-content' });
 
   const closeModal = () => {
-    actions.returnToWriting();
+    actions.goBack();
   };
 
   const renderTabs = () => {
@@ -1640,8 +1668,8 @@ export function renderSettingsPageView(container: HTMLElement, actions: AppActio
           attrs: { type: 'button' },
           on: { click: closeModal },
         },
-        icon('draft-sheet', 14),
-        'Back to Writing',
+        icon('arrow-left', 14),
+        'Go Back',
       ),
       el('h1', { text: 'Settings', style: { margin: '0', fontSize: '20px', fontWeight: '600' } }),
     ),

@@ -19,6 +19,12 @@ OUTDATED_WARNING = """\
 """
 
 HIGHLIGHT_OVERRIDES: dict[str, List[str]] = {
+    "v3.4.1": [
+        "Implemented ISO/IEC 15420 ISBN-13/EAN-13 (with L/G/R parity, Mod-10 check digits, and ISBN-10 conversion), 47-module EAN-5 price add-on, ISO/IEC 15417 Code 128B (Mod-103 checksum), and ISO/IEC 18004 QR Code Model 2 generators in Book Cover Studio with live check-digit validation and one-click fixing.",
+        "Upgraded Book Cover Studio templates with 2:3 visual cover preview cards and layered, freely editable shapes, Bézier paths, recolored emblems, back/spine accents, and per-template typography positioning.",
+        "Added navigation history so clicking Go Back from Settings, Extensions, Manual, Help, Course, or Developer returns directly to the previous screen (such as Book Cover Studio) instead of forcing Manuscript Editor.",
+        "Replaced the boxed Windows installer graphic with dark obsidian sidebar and header artwork rendering the boxless Quillvibe emblem, added matching custom uninstaller artwork and messaging that preserves saved `.qv` books, and redesigned the in-app updates dialog with a boxless emblem, progress bar, and installer package card.",
+    ],
     "v3.4.0": [
         "Added free pasteboard placement in Book Cover Studio so typography, shapes, ornaments, uploaded graphics, barcodes, and vector paths drag, resize, and extend past cover borders (`-120%` to `220%`), with a toggleable Trim View boundary clip and continuous cross-seam Full Wrap PNG export.",
         "Added a floating vector tool dock (`Select V`, `Direct Node A`, `Pen P`, `Curvature C`, `Pencil N`, `Line \\`, `Rectangle M`, `Ellipse L`, `Star/Polygon Y`, `Scissors K`, `Eyedropper I`, `Hand H`) across both web and desktop builds.",

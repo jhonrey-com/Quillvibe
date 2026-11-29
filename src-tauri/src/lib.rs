@@ -522,9 +522,14 @@ pub struct DesktopWindowBounds {
 fn list_desktop_window_bounds(app: AppHandle) -> Vec<DesktopWindowBounds> {
     let mut entries: Vec<(bool, DesktopWindowBounds)> = Vec::new();
     for (label, win) in app.webview_windows() {
+        if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+            continue;
+        }
         let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
         let focused = win.is_focused().unwrap_or(false);
-        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+        let pos_res = win.inner_position().or_else(|_| win.outer_position());
+        let size_res = win.inner_size().or_else(|_| win.outer_size());
+        if let (Ok(pos), Ok(size)) = (pos_res, size_res) {
             entries.push((
                 focused,
                 DesktopWindowBounds {
@@ -540,6 +545,188 @@ fn list_desktop_window_bounds(app: AppHandle) -> Vec<DesktopWindowBounds> {
     }
     entries.sort_by_key(|(focused, _)| std::cmp::Reverse(*focused));
     entries.into_iter().map(|(_, b)| b).collect()
+}
+
+#[derive(Serialize, Clone)]
+struct SystemAlarmSoundInfo {
+    id: String,
+    label: String,
+    format: String,
+}
+
+#[derive(Serialize)]
+struct SystemAlarmAudioPayload {
+    mime_type: String,
+    base64_data: String,
+}
+
+fn format_os_sound_label(file_name: &str) -> String {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+    if let Some(num) = stem.strip_prefix("Alarm") {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Windows Alarm {num}");
+        }
+    }
+    if let Some(num) = stem.strip_prefix("Ring") {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Windows Ring {num}");
+        }
+    }
+    stem.replace(['-', '_'], " ")
+}
+
+fn collect_whitelisted_os_alarm_files() -> Vec<(String, String, PathBuf)> {
+    let mut out: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            dirs.push(PathBuf::from(root).join("Media"));
+        } else {
+            dirs.push(PathBuf::from(r"C:\Windows\Media"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Sounds"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/sounds/freedesktop/stereo"));
+    }
+
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "wav" | "aiff" | "aif" | "caf" | "oga" | "ogg" | "mp3") {
+                continue;
+            }
+            let lower = file_name.to_ascii_lowercase();
+            #[cfg(target_os = "windows")]
+            let include = lower.starts_with("alarm")
+                || lower.starts_with("ring")
+                || matches!(
+                    lower.as_str(),
+                    "chimes.wav" | "chord.wav" | "notify.wav" | "tada.wav"
+                )
+                || lower.starts_with("windows notify");
+            #[cfg(target_os = "macos")]
+            let include = !lower.is_empty();
+            #[cfg(target_os = "linux")]
+            let include = lower.contains("alarm")
+                || lower.contains("bell")
+                || lower.contains("complete")
+                || lower.contains("message");
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            let include = false;
+
+            if include {
+                let id = format!("os:{file_name}");
+                let label = format_os_sound_label(file_name);
+                if !out.iter().any(|(existing, _, _)| existing == &id) {
+                    out.push((id, label, path));
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+#[tauri::command]
+fn list_system_alarm_sounds() -> Vec<SystemAlarmSoundInfo> {
+    collect_whitelisted_os_alarm_files()
+        .into_iter()
+        .map(|(id, label, path)| {
+            let format = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("wav")
+                .to_ascii_uppercase();
+            SystemAlarmSoundInfo { id, label, format }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn read_system_alarm_sound(sound_id: String) -> Result<SystemAlarmAudioPayload, String> {
+    let list = collect_whitelisted_os_alarm_files();
+    let Some((_, _, path)) = list.into_iter().find(|(id, _, _)| id == &sound_id) else {
+        return Err(String::from("System alarm sound is unavailable or not allowed."));
+    };
+    let bytes = read_bounded_bytes(&path, 15 * 1024 * 1024)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| String::from("wav"));
+    let mime_type = match ext.as_str() {
+        "aiff" | "aif" => "audio/aiff",
+        "caf" => "audio/x-caf",
+        "oga" | "ogg" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        _ => "audio/wav",
+    }
+    .to_string();
+    Ok(SystemAlarmAudioPayload {
+        mime_type,
+        base64_data: encode_base64(&bytes),
+    })
+}
+
+#[tauri::command]
+fn open_os_native_clock_app() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-clock:"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed opening Windows Clock: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Clock"])
+            .spawn()
+            .map_err(|e| format!("Failed opening macOS Clock: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::process::Command::new("gnome-clocks").spawn().is_ok()
+            || std::process::Command::new("kclock").spawn().is_ok()
+        {
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -1103,7 +1290,10 @@ pub fn run() {
             focus_desktop_window,
             move_desktop_window,
             close_desktop_window_by_label,
-            open_book_in_new_window
+            open_book_in_new_window,
+            list_system_alarm_sounds,
+            read_system_alarm_sound,
+            open_os_native_clock_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quillvibe");

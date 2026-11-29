@@ -988,4 +988,110 @@ describe('TabDragController Chrome-style drag state machine', () => {
     expect(onLiveDetachCommit).toHaveBeenCalledWith(expect.stringMatching(/^quillvibe-win-/), '__qv_settings_tab__');
     expect(manager.getTabIds()).toEqual(['book-1']);
   });
+
+  it('prevents stale live-detach window leaks on rapid tear-out/snap-back and translates wheel deltas on overflowing strips', async () => {
+    mockWindowBounds.length = 0;
+    let resolveFirstSpawn!: (label: string) => void;
+    let spawnCount = 0;
+    const closedLabels: string[] = [];
+
+    const storage = new Map<string, string>();
+    const winListeners = new Map<string, Set<Handler>>();
+    const body = new MockNode('body');
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => void storage.set(k, v),
+      },
+      addEventListener: (type: string, fn: Handler) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: Handler) => {
+        winListeners.get(type)?.delete(fn);
+      },
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        cb(performance.now());
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+    });
+    vi.stubGlobal('document', {
+      body,
+      createElement: (tag: string) => new MockNode(tag),
+    });
+    const dispatchWin = (type: string, ev: Record<string, unknown> = {}) => {
+      const payload = { type, preventDefault: () => {}, ...ev };
+      for (const fn of [...(winListeners.get(type) ?? [])]) {
+        fn(payload);
+      }
+    };
+
+    const shell = new MockNode('div', 720);
+    shell.clientWidth = 400;
+    const bar = new MockNode('div');
+    bar.setCustomRect({ left: 0, right: 800, top: 0, bottom: 36, width: 800, height: 36, x: 0, y: 0, toJSON: () => ({}) });
+    const strip = new MockNode('div');
+    strip.clientWidth = 360;
+    strip.scrollWidth = 720;
+    const addBtn = new MockNode('button', 28);
+    shell.append(strip, addBtn);
+    bar.append(shell);
+
+    const manager = new TabManager(['book-1', 'book-2'], 'book-1');
+    const controller = new TabDragController({
+      getWindowLabel: () => 'main',
+      getTabIds: () => manager.getTabIds(),
+      getActiveTabId: () => manager.getActiveTabId(),
+      onLiveDetachSpawn: () => {
+        spawnCount += 1;
+        if (spawnCount === 1) {
+          return new Promise<string | null>((resolve) => {
+            resolveFirstSpawn = resolve;
+          });
+        }
+        return Promise.resolve(`quillvibe-win-${spawnCount}`);
+      },
+      onLiveDetachCancel: (label) => closedLabels.push(label),
+      onLiveDetachCommit: (_label, tabId) => manager.closeTab(tabId),
+      onOrderChange: (next) => manager.setOrder(next, { persist: false }),
+      onActivateTab: (id) => manager.setActiveTabId(id),
+      onFinishInStrip: () => {},
+      onDetachToNewWindow: vi.fn(),
+      onMergeIntoWindow: vi.fn(),
+    });
+
+    const t1 = new MockNode('div', 140);
+    t1.className = 'qv-book-tab';
+    t1.dataset.tabId = 'book-1';
+    const t2 = new MockNode('div', 140);
+    t2.className = 'qv-book-tab';
+    t2.dataset.tabId = 'book-2';
+    strip.append(t1, t2);
+    controller.attachTab(t1 as unknown as HTMLElement, strip as unknown as HTMLElement, bar as unknown as HTMLElement, { tabId: 'book-1', tabTitle: 'B1' });
+    controller.attachTab(t2 as unknown as HTMLElement, strip as unknown as HTMLElement, bar as unknown as HTMLElement, { tabId: 'book-2', tabTitle: 'B2' });
+    controller.bindTabStripLayout(strip as unknown as HTMLElement, addBtn as unknown as HTMLElement, shell as unknown as HTMLElement);
+
+    // Wheel vertical delta scrolls overflowing tab strip horizontally
+    strip.dispatch('wheel', { deltaY: 45, deltaX: 0 });
+    expect(strip.scrollLeft).toBe(45);
+
+    // Tear out book-2 while spawn promise #1 is still unresolved, then snap back inside -> stale promise resolves late and self-closes
+    t2.dispatch('pointerdown', { button: 0, isPrimary: true, pointerId: 120, clientX: 220, clientY: 16 });
+    dispatchWin('pointermove', { pointerId: 120, clientX: 220, clientY: 120, screenX: 400, screenY: 300 });
+    expect(controller.getState()).toBe('DETACH_PREVIEW');
+
+    // Snap back before spawn #1 completes
+    dispatchWin('pointermove', { pointerId: 120, clientX: 220, clientY: 16, screenX: 400, screenY: 16 });
+    expect(controller.getState()).toBe('DRAGGING');
+
+    // Now spawn #1 resolves late -> must immediately invoke onLiveDetachCancel('quillvibe-win-1')
+    resolveFirstSpawn('quillvibe-win-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(closedLabels).toContain('quillvibe-win-1');
+
+    dispatchWin('pointerup', { pointerId: 120, clientX: 220, clientY: 16 });
+    expect(controller.getState()).toBe('IDLE');
+  });
 });

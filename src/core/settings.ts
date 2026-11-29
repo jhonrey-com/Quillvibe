@@ -44,6 +44,8 @@ export const DEFAULT_SETTINGS: QuillvibeSettings = {
   immersiveShowAlarm: true,
   alarmRingtone: 'warm-chime',
   alarmVolume: 0.65,
+  alarmSystemNotification: true,
+  customAlarmFileName: '',
   detailedTooltips: false,
   enableSpellcheck: false,
   disableBrowserWritingExtensions: false,
@@ -99,14 +101,33 @@ function normalizeWindowTitleMode(val: unknown): WindowTitleMode {
     : DEFAULT_SETTINGS.windowTitleMode;
 }
 
-function normalizeAlarmRingtone(val: unknown): AlarmRingtoneId {
-  return val === 'warm-chime' ||
-    val === 'brass-bell' ||
-    val === 'wood-marimba' ||
-    val === 'harbor-gong' ||
-    val === 'acoustic-arp'
-    ? val
-    : DEFAULT_SETTINGS.alarmRingtone;
+const BUILTIN_RINGTONE_IDS = new Set<string>([
+  'warm-chime',
+  'brass-bell',
+  'wood-marimba',
+  'harbor-gong',
+  'acoustic-arp',
+  'radial-chime',
+  'rhodes-dawn',
+  'kalimba-sun',
+  'westminster-bells',
+  'celesta-musicbox',
+  'braun-quartz',
+  'chrono-watch',
+  'zen-windchime',
+  'grand-piano',
+  'custom-device-audio',
+]);
+
+const OS_RINGTONE_RE = /^os:[A-Za-z0-9 _().-]{1,80}\.(wav|aiff|aif|caf|oga|ogg|mp3)$/i;
+
+export function normalizeAlarmRingtone(val: unknown): AlarmRingtoneId {
+  if (typeof val !== 'string') return DEFAULT_SETTINGS.alarmRingtone;
+  const trimmed = val.trim();
+  if (BUILTIN_RINGTONE_IDS.has(trimmed) || OS_RINGTONE_RE.test(trimmed)) {
+    return trimmed as AlarmRingtoneId;
+  }
+  return DEFAULT_SETTINGS.alarmRingtone;
 }
 
 export function sanitizeSettings(raw: Partial<QuillvibeSettings>): QuillvibeSettings {
@@ -142,6 +163,10 @@ export function sanitizeSettings(raw: Partial<QuillvibeSettings>): QuillvibeSett
     immersiveShowAlarm: raw.immersiveShowAlarm !== undefined ? Boolean(raw.immersiveShowAlarm) : true,
     alarmRingtone: normalizeAlarmRingtone(raw.alarmRingtone),
     alarmVolume: cleanVol,
+    alarmSystemNotification:
+      raw.alarmSystemNotification !== undefined ? Boolean(raw.alarmSystemNotification) : true,
+    customAlarmFileName:
+      typeof raw.customAlarmFileName === 'string' ? raw.customAlarmFileName.slice(0, 120) : '',
     detailedTooltips: raw.detailedTooltips !== undefined ? Boolean(raw.detailedTooltips) : false,
     enableSpellcheck: raw.enableSpellcheck !== undefined ? Boolean(raw.enableSpellcheck) : false,
     disableBrowserWritingExtensions:

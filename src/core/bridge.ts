@@ -71,6 +71,13 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+export function isDesktopShellRuntime(): boolean {
+  return (
+    isTauriRuntime() ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.runtime === 'desktop')
+  );
+}
+
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(cmd, args);
@@ -673,7 +680,20 @@ export async function setDesktopWindowTitle(title: string): Promise<void> {
 }
 
 export async function setDesktopFullscreen(fullscreen: boolean): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
+  if (!isTauriRuntime()) {
+    if (typeof document !== 'undefined') {
+      try {
+        if (fullscreen && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen().catch(() => undefined);
+        } else if (!fullscreen && document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen().catch(() => undefined);
+        }
+      } catch {
+        // Keep HUD state toggled cleanly even if Fullscreen API is blocked
+      }
+    }
+    return fullscreen;
+  }
   try {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     const win = getCurrentWindow();
@@ -821,5 +841,92 @@ export async function openBookInNewDesktopWindow(
       ok: false,
       error: err instanceof Error ? err.message : String(err || 'Could not open new desktop window.'),
     };
+  }
+}
+
+const CUSTOM_ALARM_AUDIO_KEY = 'quillvibe.customAlarmAudio.v1';
+
+export interface SystemAlarmSoundInfo {
+  id: string;
+  label: string;
+  format: string;
+}
+
+export async function saveCustomAlarmAudio(name: string, dataUrl: string): Promise<boolean> {
+  if (!name || !dataUrl.startsWith('data:audio/')) return false;
+  const payload = JSON.stringify({ name: name.slice(0, 120), dataUrl });
+  const saved = await idbSet(CUSTOM_ALARM_AUDIO_KEY, payload);
+  if (saved) return true;
+  try {
+    window.localStorage.setItem(CUSTOM_ALARM_AUDIO_KEY, payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadCustomAlarmAudio(): Promise<{ name: string; dataUrl: string } | null> {
+  try {
+    const raw = (await idbGet(CUSTOM_ALARM_AUDIO_KEY)) ?? window.localStorage.getItem(CUSTOM_ALARM_AUDIO_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { name?: string; dataUrl?: string } | null;
+    if (parsed && typeof parsed.dataUrl === 'string' && parsed.dataUrl.startsWith('data:audio/')) {
+      return { name: String(parsed.name || 'Device Audio'), dataUrl: parsed.dataUrl };
+    }
+  } catch {
+    // Ignore malformed audio record
+  }
+  return null;
+}
+
+export async function clearCustomAlarmAudio(): Promise<void> {
+  try {
+    window.localStorage.removeItem(CUSTOM_ALARM_AUDIO_KEY);
+  } catch {
+    // Ignore
+  }
+  const db = await openStorageDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.objectStore(IDB_STORE).delete(CUSTOM_ALARM_AUDIO_KEY);
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function listSystemAlarmSounds(): Promise<SystemAlarmSoundInfo[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const rows = await tauriInvoke<SystemAlarmSoundInfo[]>('list_system_alarm_sounds');
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function readSystemAlarmSoundDataUrl(soundId: string): Promise<string | null> {
+  if (!isTauriRuntime() || !soundId.startsWith('os:')) return null;
+  try {
+    const res = await tauriInvoke<{ mime_type: string; base64_data: string }>('read_system_alarm_sound', {
+      soundId,
+    });
+    if (!res?.base64_data || !res?.mime_type) return null;
+    return `data:${res.mime_type};base64,${res.base64_data}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function openOsNativeClockApp(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await tauriInvoke<boolean>('open_os_native_clock_app');
+  } catch {
+    return false;
   }
 }

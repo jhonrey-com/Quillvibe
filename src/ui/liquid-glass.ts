@@ -49,7 +49,7 @@ interface RgbaSample {
 
 const OMEGA = 28.0;
 const SCALE_OMEGA = 32.0;
-const BASE_PILL_RADIUS = 11;
+const BASE_PILL_RADIUS = 10;
 
 let filterCounter = 0;
 let sharedDisplacementDataUrl: string | null = null;
@@ -740,26 +740,37 @@ export class LiquidGlassControl<T extends string = string> {
     this.barHeight = this.bar.clientHeight || barRect.height;
 
     for (const rec of this.records) {
-      const btnRect = rec.button.getBoundingClientRect();
-      const contentRect = rec.baseContent.getBoundingClientRect();
-      if (barRect.width > 0 && btnRect.width > 0) {
-        rec.left = btnRect.left - barRect.left - this.bar.clientLeft;
-        rec.top = btnRect.top - barRect.top - this.bar.clientTop;
-        rec.width = btnRect.width;
-        rec.height = btnRect.height;
-        rec.contentLeft = contentRect.left - barRect.left - this.bar.clientLeft;
-        rec.contentTop = contentRect.top - barRect.top - this.bar.clientTop;
-        rec.contentWidth = contentRect.width;
-        rec.contentHeight = contentRect.height;
-      } else {
-        rec.left = rec.button.offsetLeft + this.baseLayer.offsetLeft;
-        rec.top = rec.button.offsetTop + this.baseLayer.offsetTop;
+      if (rec.button.offsetWidth > 0 && rec.button.offsetHeight > 0) {
+        rec.left = this.baseLayer.offsetLeft + rec.button.offsetLeft;
+        rec.top = this.baseLayer.offsetTop + rec.button.offsetTop;
         rec.width = rec.button.offsetWidth;
         rec.height = rec.button.offsetHeight;
-        rec.contentLeft = rec.left;
-        rec.contentTop = rec.top;
-        rec.contentWidth = rec.width;
-        rec.contentHeight = rec.height;
+        rec.contentLeft = rec.left + rec.baseContent.offsetLeft;
+        rec.contentTop = rec.top + rec.baseContent.offsetTop;
+        rec.contentWidth = rec.baseContent.offsetWidth || rec.width;
+        rec.contentHeight = rec.baseContent.offsetHeight || rec.height;
+      } else {
+        const btnRect = rec.button.getBoundingClientRect();
+        const contentRect = rec.baseContent.getBoundingClientRect();
+        if (barRect.width > 0 && btnRect.width > 0) {
+          rec.left = btnRect.left - barRect.left - this.bar.clientLeft;
+          rec.top = btnRect.top - barRect.top - this.bar.clientTop;
+          rec.width = btnRect.width;
+          rec.height = btnRect.height;
+          rec.contentLeft = contentRect.left - barRect.left - this.bar.clientLeft;
+          rec.contentTop = contentRect.top - barRect.top - this.bar.clientTop;
+          rec.contentWidth = contentRect.width;
+          rec.contentHeight = contentRect.height;
+        } else {
+          rec.left = rec.button.offsetLeft + this.baseLayer.offsetLeft;
+          rec.top = rec.button.offsetTop + this.baseLayer.offsetTop;
+          rec.width = rec.button.offsetWidth;
+          rec.height = rec.button.offsetHeight;
+          rec.contentLeft = rec.left;
+          rec.contentTop = rec.top;
+          rec.contentWidth = rec.width;
+          rec.contentHeight = rec.height;
+        }
       }
 
       // Keep Layer 2 pixel-locked to Layer 1 button coordinates inside .lg-bar
@@ -847,7 +858,7 @@ export class LiquidGlassControl<T extends string = string> {
     const scaledRight = scaledLeft + scaledW;
     const scaledBottom = scaledTop + scaledH;
 
-    const pillRadius = this.compact ? 11 : BASE_PILL_RADIUS;
+    const pillRadius = this.compact ? 9 : BASE_PILL_RADIUS;
     const radius = Math.min(pillRadius * scale, scaledW / 2, scaledH / 2);
 
     this.pill.style.left = `${this.xOde.value.toFixed(2)}px`;

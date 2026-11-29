@@ -19,6 +19,14 @@ OUTDATED_WARNING = """\
 """
 
 HIGHLIGHT_OVERRIDES: dict[str, List[str]] = {
+    "v3.3.9": [
+        "Updated Book Cover Studio with per-face Backdrop and Photo FX (Front, Spine, Back, or All), blank-canvas and decorative shape/symbol templates, full layer drag-reordering, movable and customizable back-cover ISBN/QR code layers, artboard boundary clamping, drag-and-drop typography/shapes/ornaments/uploaded graphics, an icon selection toolbar with right-click actions and marquee box selection, right-side hover tooltips, and removal of the Jacket tab.",
+        "Added configurable page-number start page and placement options (Bottom Center, Bottom Outer, Bottom Left, Bottom Right, Top Outer, and Hidden) in Book Interior Typesetting across live preview, EPUB, PDF, and DOCX exports, and fixed Publish & Author Seal scroll container layout.",
+        "Fixed Story Graph viewport-anchored dot-grid pan/zoom math, switched Story Graph controls to floating icon toolbars, and centered the top Liquid Glass section switcher.",
+        "Refined desktop window tabs with a symmetrical SVG close icon, atomic cross-window tab tear-off and merge handoff, and DPI inner-bounds filtering.",
+        "Removed the trailing lightning icon beside the Immersive HUD battery percentage and kept the Immersive HUD top-centered across Customize Bar toggles, collapse/expand, hide/show, and window resizes.",
+        "Rebuilt the alarm audio engine with 14 multi-partial physical-modeling acoustic presets, stereo room impulse reverb, custom device audio file support, OS system alarm sound discovery, and native Clock app launch.",
+    ],
     "v3.2.0": [
         "Fixed Book Cover Studio touchpad navigation: two-finger touchpad scrolling pans smoothly while pinch gestures and Ctrl/Cmd + Wheel zoom around the pointer focal point, plus toolbar zoom presets and a right-click View & Navigation menu.",
         "Rebuilt Chrome-style desktop tabs: live tear-off spawning on drag-out across any tab type (Book workspaces, Settings, Help, Manual, Course, Extensions, New Tab), immediate source-tab cleanup, instant window merge on target strip entry, locked right-edge bounds, and zero tab-switch flicker.",

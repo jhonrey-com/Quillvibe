@@ -83,6 +83,7 @@ export type SyncMessage =
       fromWindowId: string;
       bookId: string;
       insertionIndex?: number;
+      handoff?: unknown;
     }
   | {
       type: 'merge-all-into';
@@ -114,7 +115,12 @@ export interface WindowSyncCallbacks {
   onTabTransferredAway(bookId: string): void;
   onTabHoverPreview?: (fromWindowId: string, insertionIndex: number, tabTitle?: string) => void;
   onTabHoverClear?: (fromWindowId: string) => void;
-  onTabDroppedIntoMe(fromWindowId: string, bookId: string, insertionIndex?: number): void;
+  onTabDroppedIntoMe(
+    fromWindowId: string,
+    bookId: string,
+    insertionIndex?: number,
+    handoff?: unknown,
+  ): void;
   onMergeRequested(targetWindowId: string): void;
   onMergeOfferReceived(fromWindowId: string, bookIds: string[]): void;
   onMergeAcknowledged(): void;
@@ -309,13 +315,19 @@ export class WorkspaceWindowSync {
     });
   }
 
-  sendTabDropIntoWindow(targetWindowLabel: string, bookId: string, insertionIndex?: number): void {
+  sendTabDropIntoWindow(
+    targetWindowLabel: string,
+    bookId: string,
+    insertionIndex?: number,
+    handoff?: unknown,
+  ): void {
     this.post({
       type: 'tab-drop-into',
       targetWindowLabel,
       fromWindowId: this.windowId,
       bookId,
       insertionIndex,
+      ...(handoff ? { handoff } : {}),
     });
   }
 
@@ -384,7 +396,12 @@ export class WorkspaceWindowSync {
         msg.fromWindowId !== this.windowId &&
         msg.targetWindowLabel === this.callbacks.getWindowLabel()
       ) {
-        this.callbacks.onTabDroppedIntoMe(msg.fromWindowId, msg.bookId, msg.insertionIndex);
+        this.callbacks.onTabDroppedIntoMe(
+          msg.fromWindowId,
+          msg.bookId,
+          msg.insertionIndex,
+          msg.handoff,
+        );
       }
     } else if (msg.type === 'merge-all-into') {
       if (msg.targetWindowId !== this.windowId) {

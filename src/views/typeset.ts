@@ -4,6 +4,7 @@ import {
   TRIM_SPECS,
   applySmartTypography,
   computeBookPagination,
+  resolvePageNumberPlacement,
 } from '../core/export';
 import { getAllAvailableFontChoices, resolveEffectiveFontCss } from '../core/fonts';
 import { QUILLVIBE_EXTENSIONS } from '../core/extensions';
@@ -21,11 +22,13 @@ import type {
   BookPublishingMeta,
   ChapterNumeralStyle,
   FontFamilyId,
+  PageNumberPosition,
+  PageNumberStartMode,
   QuillvibeExtension,
   TrimSize,
   TypographyConfig,
 } from '../core/types';
-import { clearNode, el, icon } from '../ui/dom';
+import { clearNode, el, icon, preserveScrollPositions } from '../ui/dom';
 import { LiquidGlassControl } from '../ui/liquid-glass';
 import { TOOLTIP_CATALOG } from '../ui/tooltips-catalog';
 import { renderCoverStudio } from './cover';
@@ -280,6 +283,84 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
     attrs: { type: 'checkbox', role: 'switch', checked: typo.includePageNumbers !== false },
     on: { change: () => updateTypography(actions, { includePageNumbers: pageNumsToggle.checked }) },
   });
+  const startModeSel = el(
+    'select',
+    {
+      className: 'bv-input',
+      on: {
+        change: () =>
+          updateTypography(actions, {
+            pageNumberStartMode: startModeSel.value as PageNumberStartMode,
+          }),
+      },
+    },
+    el('option', {
+      text: 'First Page (Sheet 1)',
+      attrs: { value: 'first-page', selected: (typo.pageNumberStartMode || 'first-page') === 'first-page' },
+    }),
+    el('option', {
+      text: 'First Chapter (Skip Front Matter)',
+      attrs: { value: 'first-chapter', selected: typo.pageNumberStartMode === 'first-chapter' },
+    }),
+    el('option', {
+      text: 'Custom Physical Sheet…',
+      attrs: { value: 'custom-sheet', selected: typo.pageNumberStartMode === 'custom-sheet' },
+    }),
+  );
+  const customSheetIn = el('input', {
+    className: 'bv-input',
+    attrs: {
+      type: 'number',
+      min: 1,
+      max: 999,
+      value: String(typo.pageNumberStartSheet ?? 1),
+    },
+    on: {
+      change: () =>
+        updateTypography(actions, {
+          pageNumberStartSheet: Math.max(1, Math.round(Number(customSheetIn.value) || 1)),
+        }),
+    },
+  });
+  const startValIn = el('input', {
+    className: 'bv-input',
+    attrs: {
+      type: 'number',
+      min: 1,
+      max: 999,
+      value: String(typo.pageNumberStartValue ?? 1),
+    },
+    on: {
+      change: () =>
+        updateTypography(actions, {
+          pageNumberStartValue: Math.max(1, Math.round(Number(startValIn.value) || 1)),
+        }),
+    },
+  });
+  const restartAtOneToggle = el('input', {
+    className: 'bv-lever',
+    attrs: { type: 'checkbox', role: 'switch', checked: typo.pageNumberRestartAtOne !== false },
+    on: { change: () => updateTypography(actions, { pageNumberRestartAtOne: restartAtOneToggle.checked }) },
+  });
+  const pagePosSel = el(
+    'select',
+    {
+      className: 'bv-input',
+      on: {
+        change: () =>
+          updateTypography(actions, {
+            pageNumberPosition: pagePosSel.value as PageNumberPosition,
+          }),
+      },
+    },
+    el('option', { text: 'Bottom Center', attrs: { value: 'bottom-center', selected: (typo.pageNumberPosition || 'bottom-center') === 'bottom-center' } }),
+    el('option', { text: 'Bottom Left Corner', attrs: { value: 'bottom-left', selected: typo.pageNumberPosition === 'bottom-left' } }),
+    el('option', { text: 'Bottom Right Corner', attrs: { value: 'bottom-right', selected: typo.pageNumberPosition === 'bottom-right' } }),
+    el('option', { text: 'Bottom Outside Corners', attrs: { value: 'bottom-outside', selected: typo.pageNumberPosition === 'bottom-outside' } }),
+    el('option', { text: 'Top Left Corner', attrs: { value: 'top-left', selected: typo.pageNumberPosition === 'top-left' } }),
+    el('option', { text: 'Top Right Corner', attrs: { value: 'top-right', selected: typo.pageNumberPosition === 'top-right' } }),
+    el('option', { text: 'Top Outside Corners', attrs: { value: 'top-outside', selected: typo.pageNumberPosition === 'top-outside' } }),
+  );
 
   let fontSizeLabelEl: HTMLElement | null = null;
   let lineHeightLabelEl: HTMLElement | null = null;
@@ -400,6 +481,26 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
         pageNumsToggle,
         el('span', { text: 'Show Book Page Numbers' }),
       ),
+      ...(typo.includePageNumbers !== false
+        ? [
+            el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Start Numbering On' }), startModeSel),
+            ...(typo.pageNumberStartMode === 'custom-sheet'
+              ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Start on Sheet #' }), customSheetIn)]
+              : []),
+            el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'First Page Number' }), startValIn),
+            ...(typo.pageNumberStartMode && typo.pageNumberStartMode !== 'first-page'
+              ? [
+                  el(
+                    'label',
+                    { className: 'bv-check-row' },
+                    restartAtOneToggle,
+                    el('span', { text: 'Begin count on start sheet' }),
+                  ),
+                ]
+              : []),
+            el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Number Position' }), pagePosSel),
+          ]
+        : []),
       el(
         'label',
         { className: 'bv-check-row' },
@@ -429,7 +530,21 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
   const showPageNums = typo.includePageNumbers !== false;
   const paginated = computeBookPagination(project);
 
+  const buildPageNumberNode = (num: number | null, zone: 'top' | 'bottom'): HTMLElement | null => {
+    if (!showPageNums || num === null) return null;
+    const pos = resolvePageNumberPlacement(typo.pageNumberPosition, num);
+    if (pos.zone !== zone) return null;
+    return el('div', {
+      className: zone === 'top' ? 'bv-book-page-top-num' : 'bv-book-page-footer',
+      text: String(num),
+      style: { textAlign: pos.align },
+    });
+  };
+
   for (const sheet of paginated.pages) {
+    const topPageNumEl = buildPageNumberNode(sheet.printedPageNumber, 'top');
+    const bottomPageNumEl = buildPageNumberNode(sheet.printedPageNumber, 'bottom');
+
     if (sheet.kind === 'front-matter') {
       const creditsRows = (project.collaborators ?? []).map((c) =>
         el('p', {
@@ -454,31 +569,36 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
         },
         el(
           'div',
-          { style: { marginTop: '72px' } },
-          el('h1', {
-            text: typo.smartTypography ? applySmartTypography(project.title) : project.title,
-            style: { fontSize: '30px', fontWeight: '500', margin: '0 0 8px' },
-          }),
-          el('p', {
-            text: typo.smartTypography ? applySmartTypography(project.subtitle) : project.subtitle,
-            style: { fontStyle: 'italic', color: '#4d4940', margin: '0 0 36px', fontSize: '15px' },
-          }),
-          el('p', {
-            text: penName,
-            style: { letterSpacing: '0.16em', textTransform: 'uppercase', fontSize: '12px' },
-          }),
-          identity.signatureSvgDataUrl
-            ? el('img', {
-                attrs: { src: identity.signatureSvgDataUrl, alt: 'Signature' },
-                style: { height: '32px', marginTop: '14px', filter: 'invert(1)' },
-              })
-            : identity.signatureText &&
-                identity.signatureText.trim().toLowerCase() !== penName.trim().toLowerCase()
-              ? el('p', {
-                  text: identity.signatureText,
-                  style: { fontStyle: 'italic', color: '#5c5850', marginTop: '12px' },
+          {},
+          topPageNumEl,
+          el(
+            'div',
+            { style: { marginTop: '72px' } },
+            el('h1', {
+              text: typo.smartTypography ? applySmartTypography(project.title) : project.title,
+              style: { fontSize: '30px', fontWeight: '500', margin: '0 0 8px' },
+            }),
+            el('p', {
+              text: typo.smartTypography ? applySmartTypography(project.subtitle) : project.subtitle,
+              style: { fontStyle: 'italic', color: '#4d4940', margin: '0 0 36px', fontSize: '15px' },
+            }),
+            el('p', {
+              text: penName,
+              style: { letterSpacing: '0.16em', textTransform: 'uppercase', fontSize: '12px' },
+            }),
+            identity.signatureSvgDataUrl
+              ? el('img', {
+                  attrs: { src: identity.signatureSvgDataUrl, alt: 'Signature' },
+                  style: { height: '32px', marginTop: '14px', filter: 'invert(1)' },
                 })
-              : null,
+              : identity.signatureText &&
+                  identity.signatureText.trim().toLowerCase() !== penName.trim().toLowerCase()
+                ? el('p', {
+                    text: identity.signatureText,
+                    style: { fontStyle: 'italic', color: '#5c5850', marginTop: '12px' },
+                  })
+                : null,
+          ),
         ),
         el(
           'div',
@@ -492,7 +612,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
                 style: { fontSize: '9.5px', letterSpacing: '0.06em', opacity: '0.8' },
               })
             : null,
-          showPageNums ? el('div', { className: 'bv-book-page-footer', text: String(sheet.pageNumber) }) : null,
+          bottomPageNumEl,
         ),
       );
       stage.appendChild(titlePage);
@@ -536,6 +656,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
         el(
           'div',
           {},
+          topPageNumEl,
           el('div', {
             text: 'Contents',
             style: { textAlign: 'center', fontSize: '10.5px', letterSpacing: '0.18em', textTransform: 'uppercase', color: '#5c5850', marginBottom: '6px' },
@@ -546,7 +667,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
           }),
           tocList,
         ),
-        showPageNums ? el('div', { className: 'bv-book-page-footer', text: String(sheet.pageNumber) }) : el('div'),
+        bottomPageNumEl ?? el('div'),
       );
       stage.appendChild(tocPage);
       continue;
@@ -568,6 +689,9 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
     });
 
     const contentWrap = el('div');
+    if (topPageNumEl) {
+      contentWrap.appendChild(topPageNumEl);
+    }
 
     if (typo.runningHeader) {
       contentWrap.appendChild(
@@ -632,7 +756,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
 
     page.append(
       contentWrap,
-      showPageNums ? el('div', { className: 'bv-book-page-footer', text: String(sheet.pageNumber) }) : el('div'),
+      bottomPageNumEl ?? el('div'),
     );
     stage.appendChild(page);
   }
@@ -649,6 +773,7 @@ function renderInteriorTypeset(container: HTMLElement, actions: AppActions): voi
 }
 
 function renderPublishReadinessTab(container: HTMLElement, actions: AppActions): void {
+  const restoreScroll = preserveScrollPositions(container, ['.qv-publish-scroll']);
   const project = normalizeProjectDefaults(actions.getState().project);
   const identity = ensureAuthorIdentity(project);
   const scenes = getAllScenes(project);
@@ -817,8 +942,11 @@ function renderPublishReadinessTab(container: HTMLElement, actions: AppActions):
 
   const wrap = el(
     'div',
-    { className: 'bv-scroll-view', style: { maxWidth: '920px', margin: '0 auto', width: '100%' } },
-    el('h2', { text: 'Publish Readiness & Author Seal', style: { marginTop: '0' } }),
+    { className: 'bv-scroll-view qv-publish-scroll' },
+    el(
+      'div',
+      { className: 'qv-publish-inner' },
+      el('h2', { text: 'Publish Readiness & Author Seal', style: { marginTop: '0' } }),
     el(
       'div',
       { className: 'bv-two-col' },
@@ -933,14 +1061,18 @@ function renderPublishReadinessTab(container: HTMLElement, actions: AppActions):
             { className: 'bv-list-card' },
             el(
               'div',
-              {},
+              { style: { flex: '1', minWidth: '0' } },
               el('div', { text: item.label, style: { fontWeight: '600', fontSize: '12.5px' } }),
               el('div', { className: 'bv-label', text: item.detail }),
             ),
             el('span', {
               className: 'bv-mono-tag',
               text: item.ok ? 'READY' : 'REVIEW',
-              style: { color: item.ok ? 'var(--accent-emerald)' : 'var(--accent-amber)' },
+              style: {
+                color: item.ok ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                whiteSpace: 'nowrap',
+                flexShrink: '0',
+              },
             }),
           ),
         ),
@@ -1035,7 +1167,9 @@ function renderPublishReadinessTab(container: HTMLElement, actions: AppActions):
         ),
       ),
     ),
+    ),
   );
 
   container.appendChild(wrap);
+  restoreScroll();
 }

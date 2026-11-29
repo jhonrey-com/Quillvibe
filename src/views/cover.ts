@@ -6,23 +6,29 @@ import {
 } from '../core/bridge';
 import { getActiveSessionPermissions } from '../core/collab';
 import {
-  renderCoverToJpegDataUrl,
-  renderCoverToPngDataUrl,
-  renderCoverToVectorSvg,
   BUILT_IN_COVER_ORNAMENTS,
   COVER_TEMPLATES,
+  applyTemplateToCover,
+  buildScannerCodeSvgMarkup,
   computeCoverBackgroundCss,
-  computeSmartAlignSnap,
   createCoverVariantSnapshot,
   createGraphicLayerFromDataUrl,
   createPathLayer,
   createShapeLayer,
   createTextLayer,
   defaultBookCover,
+  defaultCoverBarcode,
   downscaleImageFileToDataUrl,
   encodeSvgStringToDataUrl,
+  ensureCoverDefaults,
   estimateSpineInches,
   loadImageUrlAsDataUrl,
+  renderCoverToJpegDataUrl,
+  renderCoverToPngDataUrl,
+  renderCoverToVectorSvg,
+  resetCoverToBlank,
+  resolveFaceBackdrop,
+  snapValueToGrid,
 } from '../core/cover';
 import {
   COVER_ZOOM_PRESETS,
@@ -36,11 +42,7 @@ import {
 } from '../core/extensions';
 import {
   alignBoxes,
-  computeStudioSmartSnap,
-  CoordinateSystem,
   type AlignMode,
-  type SnapGuideLine,
-  type SpacingBadgeIndicator,
   type WorldBox,
 } from '../core/cover-studio-math';
 import { TRIM_SPECS } from '../core/export';
@@ -50,7 +52,11 @@ import { normalizeProjectDefaults } from '../core/library';
 import { newId } from '../core/manuscript';
 import type {
   BookCoverConfig,
+  CoverBarcodeConfig,
+  CoverBarcodeKind,
   CoverBlendMode,
+  CoverElementPlacement,
+  CoverFaceBlockKey,
   CoverFaceId,
   CoverGraphicLayer,
   CoverPathPoint,
@@ -58,22 +64,16 @@ import type {
   CoverShapeLayer,
   CoverTemplateId,
   CoverTextLayer,
+  CoverUploadedAsset,
   ToolbarDisplayMode,
 } from '../core/types';
-import { attachContextMenu } from '../ui/context-menu';
+import { attachContextMenu, type ContextMenuGroup } from '../ui/context-menu';
 import { clearNode, el, icon, svgEl, type IconName } from '../ui/dom';
 import { createVerticalResizer } from '../ui/resizer';
 
 type CoverPreviewMode = 'front' | 'back' | 'spine' | 'full-wrap' | 'dust-jacket';
 type CoverElementKey = keyof BookCoverConfig['elements'];
-type FaceEditableFieldKey =
-  | 'back-headline'
-  | 'back-blurb'
-  | 'author-bio'
-  | 'spine-title'
-  | 'front-flap'
-  | 'back-flap'
-  | '';
+type SelectionKind = 'none' | 'element' | 'face-block' | 'barcode' | 'text' | 'shape' | 'graphic' | 'path';
 type StudioToolTab =
   | 'templates'
   | 'text'
@@ -81,11 +81,12 @@ type StudioToolTab =
   | 'ornaments'
   | 'uploads'
   | 'background'
-  | 'jacket'
   | 'draw'
   | 'variants'
   | 'collab';
 type InspectorTab = 'properties' | 'layers';
+
+const UPLOADS_SHELF_STORAGE_KEY = 'quillvibe.coverUploadsShelf.v1';
 
 const COVER_BLEND_MODES: Array<{ id: CoverBlendMode; label: string }> = [
   { id: 'normal', label: 'Normal' },
@@ -97,13 +98,45 @@ const COVER_BLEND_MODES: Array<{ id: CoverBlendMode; label: string }> = [
   { id: 'lighten', label: 'Lighten' },
 ];
 
+const SHAPES_CATALOG: Array<{ kind: CoverShapeKind; label: string }> = [
+  { kind: 'rect', label: 'Solid Block' },
+  { kind: 'rounded-rect', label: 'Rounded Box' },
+  { kind: 'circle', label: 'Circle / Seal' },
+  { kind: 'triangle', label: 'Triangle' },
+  { kind: 'diamond', label: 'Diamond Crest' },
+  { kind: 'octagon', label: 'Octagon Plate' },
+  { kind: 'polygon', label: 'Hexagon' },
+  { kind: 'star', label: 'Five-Point Star' },
+  { kind: 'arrow', label: 'Arrow Pointer' },
+  { kind: 'line', label: 'Rule Line' },
+  { kind: 'frame', label: 'Border Frame' },
+  { kind: 'double-frame', label: 'Double Frame' },
+  { kind: 'arch', label: 'Cathedral Arch' },
+  { kind: 'plaque', label: 'Notched Plaque' },
+  { kind: 'ribbon', label: 'Banner Ribbon' },
+  { kind: 'badge', label: 'Edition Pill' },
+];
+
+interface StudioDragPayload {
+  kind: 'text' | 'shape' | 'ornament' | 'upload' | 'barcode';
+  label?: string;
+  sample?: string;
+  fontSize?: number;
+  fontWeight?: '400' | '500' | '600' | '700';
+  uppercase?: boolean;
+  shapeKind?: CoverShapeKind;
+  dataUrl?: string;
+  assetKind?: 'svg' | 'image';
+}
+
+let activeAssetDrag: StudioDragPayload | null = null;
 let coverWrapMode: CoverPreviewMode = 'front';
 let activeEditFace: CoverFaceId = 'front';
 let activeToolTab: StudioToolTab = 'templates';
 let activeInspectorTab: InspectorTab = 'properties';
-let activeSelectionKind: 'none' | 'element' | 'text' | 'shape' | 'graphic' | 'path' = 'none';
+let activeSelectionKind: SelectionKind = 'none';
 let activeElementKey: CoverElementKey = 'title';
-let activeFaceElementKey: FaceEditableFieldKey = '';
+let activeFaceElementKey: CoverFaceBlockKey | '' = '';
 let activeLayerId = '';
 let drawBrushMode: 'off' | 'freehand' | 'pen' = 'off';
 let drawStrokeColor = '#c7a97b';
@@ -137,46 +170,114 @@ const undoStack: BookCoverConfig[] = [];
 const redoStack: BookCoverConfig[] = [];
 const MAX_UNDO = 100;
 
-function layerKeyOf(kind: 'element' | 'text' | 'shape' | 'graphic' | 'path', idOrKey: string): string {
+function keyForSelection(kind: SelectionKind, idOrKey: string): string {
+  if (kind === 'none') return '';
   return `${kind}:${idOrKey}`;
+}
+
+function readUploadedShelf(): CoverUploadedAsset[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(UPLOADS_SHELF_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CoverUploadedAsset =>
+        Boolean(item && typeof item === 'object' && typeof (item as CoverUploadedAsset).dataUrl === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeUploadedShelf(list: CoverUploadedAsset[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(UPLOADS_SHELF_STORAGE_KEY, JSON.stringify(list.slice(0, 20)));
+  } catch {
+    // Graceful no-op when localStorage quota is tight
+  }
+}
+
+function mergeUploadedAssets(coverAssets: CoverUploadedAsset[]): CoverUploadedAsset[] {
+  const shelf = readUploadedShelf();
+  const seen = new Set<string>();
+  const out: CoverUploadedAsset[] = [];
+  for (const item of [...coverAssets, ...shelf]) {
+    if (!item?.dataUrl || seen.has(item.dataUrl)) continue;
+    seen.add(item.dataUrl);
+    out.push(item);
+  }
+  return out.slice(0, 24);
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
 }
 
 function setSingleSelection(
   cover: BookCoverConfig,
-  kind: 'element' | 'text' | 'shape' | 'graphic' | 'path',
+  kind: SelectionKind,
   idOrKey: string,
   additive = false,
 ): void {
-  if (!additive) selectedLayerKeys.clear();
-  activeFaceElementKey = '';
-  if (kind === 'element') {
-    activeEditFace = 'front';
-    activeSelectionKind = 'element';
-    activeElementKey = idOrKey as CoverElementKey;
-    activeLayerId = '';
-    selectedLayerKeys.add(layerKeyOf('element', idOrKey));
+  if (kind === 'none') {
+    clearCoverSelection();
     return;
   }
+  if (!additive) selectedLayerKeys.clear();
   activeSelectionKind = kind;
+  if (kind === 'element') {
+    activeEditFace = 'front';
+    activeElementKey = idOrKey as CoverElementKey;
+    activeFaceElementKey = '';
+    activeLayerId = '';
+    selectedLayerKeys.add(keyForSelection('element', idOrKey));
+    return;
+  }
+  if (kind === 'face-block') {
+    const blockKey = idOrKey as CoverFaceBlockKey;
+    activeFaceElementKey = blockKey;
+    activeLayerId = '';
+    activeEditFace =
+      blockKey === 'spine-title'
+        ? 'spine'
+        : blockKey === 'front-flap'
+          ? 'front-flap'
+          : blockKey === 'back-flap'
+            ? 'back-flap'
+            : 'back';
+    selectedLayerKeys.add(keyForSelection('face-block', idOrKey));
+    return;
+  }
+  if (kind === 'barcode') {
+    activeFaceElementKey = '';
+    activeLayerId = 'main';
+    activeEditFace = cover.barcode?.face ?? 'back';
+    selectedLayerKeys.add('barcode:main');
+    return;
+  }
+  activeFaceElementKey = '';
   activeLayerId = idOrKey;
-  selectedLayerKeys.add(layerKeyOf(kind, idOrKey));
+  selectedLayerKeys.add(keyForSelection(kind, idOrKey));
   const faceOwner =
     (cover.shapeLayers ?? []).find((s) => s.id === idOrKey)?.face ??
     (cover.graphicLayers ?? []).find((g) => g.id === idOrKey)?.face ??
     (cover.textLayers ?? []).find((t) => t.id === idOrKey)?.face ??
     (cover.pathLayers ?? []).find((p) => p.id === idOrKey)?.face;
   if (faceOwner) activeEditFace = faceOwner;
-  // Expand selection automatically across layers sharing a groupId
-  const allLayers = [
+
+  const grouped = [
     ...(cover.shapeLayers ?? []).map((s) => ({ kind: 'shape' as const, id: s.id, groupId: s.groupId })),
     ...(cover.graphicLayers ?? []).map((g) => ({ kind: 'graphic' as const, id: g.id, groupId: g.groupId })),
     ...(cover.textLayers ?? []).map((t) => ({ kind: 'text' as const, id: t.id, groupId: t.groupId })),
   ];
-  const clicked = allLayers.find((l) => l.kind === kind && l.id === idOrKey);
+  const clicked = grouped.find((l) => l.kind === kind && l.id === idOrKey);
   if (clicked?.groupId) {
-    for (const sibling of allLayers) {
+    for (const sibling of grouped) {
       if (sibling.groupId === clicked.groupId) {
-        selectedLayerKeys.add(layerKeyOf(sibling.kind, sibling.id));
+        selectedLayerKeys.add(keyForSelection(sibling.kind, sibling.id));
       }
     }
   }
@@ -238,11 +339,11 @@ function mutateCover(
   captureStudioScroll();
   actions.mutateProject((prev) => {
     const next = normalizeProjectDefaults(prev);
-    const currentCover = next.cover ?? defaultBookCover(next);
+    const currentCover = ensureCoverDefaults(next.cover ?? defaultBookCover(next), next);
     if (pushUndo) {
       recordCoverUndoSnapshot(currentCover);
     }
-    next.cover = updater(currentCover);
+    next.cover = ensureCoverDefaults(updater(currentCover), next);
     return next;
   }, rerender);
 }
@@ -264,7 +365,7 @@ export function performCoverUndo(actions: AppActions): boolean {
   captureStudioScroll();
   actions.mutateProject((prev) => {
     const next = normalizeProjectDefaults(prev);
-    next.cover = structuredClone(previous);
+    next.cover = ensureCoverDefaults(structuredClone(previous), next);
     return next;
   }, true);
   actions.notify('Undid cover edit');
@@ -284,19 +385,123 @@ export function performCoverRedo(actions: AppActions): boolean {
   captureStudioScroll();
   actions.mutateProject((prev) => {
     const next = normalizeProjectDefaults(prev);
-    next.cover = structuredClone(restored);
+    next.cover = ensureCoverDefaults(structuredClone(restored), next);
     return next;
   }, true);
   actions.notify('Redid cover edit');
   return true;
 }
 
-function applyDragToStyle(node: HTMLElement, xPct: number, yPct: number, rotDeg = 0, flipX = false, flipY = false): void {
+function applyDragToStyle(
+  node: HTMLElement,
+  xPct: number,
+  yPct: number,
+  rotDeg = 0,
+  flipX = false,
+  flipY = false,
+): void {
   node.style.left = `${xPct}%`;
   node.style.top = `${yPct}%`;
   const sx = flipX ? -1 : 1;
   const sy = flipY ? -1 : 1;
   node.style.transform = `translate(-50%, -50%) rotate(${rotDeg}deg) scale(${sx}, ${sy})`;
+}
+
+function renderMiniShapeIcon(kind: CoverShapeKind): SVGSVGElement {
+  const svg = svgEl('svg', { viewBox: '0 0 28 22', width: 28, height: 22, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6 });
+  if (kind === 'circle') svg.appendChild(svgEl('circle', { cx: 14, cy: 11, r: 7 }));
+  else if (kind === 'line') svg.appendChild(svgEl('line', { x1: 3, y1: 11, x2: 25, y2: 11, 'stroke-width': 2 }));
+  else if (kind === 'triangle') svg.appendChild(svgEl('polygon', { points: '14,3 24,19 4,19' }));
+  else if (kind === 'diamond') svg.appendChild(svgEl('polygon', { points: '14,2 24,11 14,20 4,11' }));
+  else if (kind === 'octagon') svg.appendChild(svgEl('polygon', { points: '10,3 18,3 23,8 23,14 18,19 10,19 5,14 5,8' }));
+  else if (kind === 'polygon') svg.appendChild(svgEl('polygon', { points: '14,2 22,6.5 22,15.5 14,20 6,15.5 6,6.5' }));
+  else if (kind === 'star') svg.appendChild(svgEl('polygon', { points: '14,2 17,8 24,9 19,13.5 20,20 14,17 8,20 9,13.5 4,9 11,8' }));
+  else if (kind === 'arrow') svg.appendChild(svgEl('polygon', { points: '3,8 16,8 16,4 25,11 16,18 16,14 3,14' }));
+  else if (kind === 'arch') svg.appendChild(svgEl('path', { d: 'M6 19V10a8 8 0 0 1 16 0v9Z' }));
+  else if (kind === 'double-frame') {
+    svg.append(
+      svgEl('rect', { x: 3, y: 3, width: 22, height: 16 }),
+      svgEl('rect', { x: 6, y: 6, width: 16, height: 10 }),
+    );
+  } else if (kind === 'plaque') {
+    svg.appendChild(svgEl('polygon', { points: '6,3 22,3 25,6 25,16 22,19 6,19 3,16 3,6' }));
+  } else if (kind === 'ribbon') {
+    svg.appendChild(svgEl('polygon', { points: '3,5 25,5 22,11 25,17 3,17 6,11' }));
+  } else if (kind === 'rounded-rect') {
+    svg.appendChild(svgEl('rect', { x: 4, y: 4, width: 20, height: 14, rx: 4, fill: 'currentColor', 'fill-opacity': 0.25 }));
+  } else if (kind === 'badge') {
+    svg.appendChild(svgEl('rect', { x: 4, y: 6, width: 20, height: 10, rx: 5, fill: 'currentColor', 'fill-opacity': 0.25 }));
+  } else if (kind === 'frame') {
+    svg.appendChild(svgEl('rect', { x: 4, y: 3, width: 20, height: 16, rx: 1 }));
+  } else {
+    svg.appendChild(svgEl('rect', { x: 4, y: 4, width: 20, height: 14, fill: 'currentColor', 'fill-opacity': 0.25 }));
+  }
+  return svg;
+}
+
+function buildTemplateSwatchThumb(preset: (typeof COVER_TEMPLATES)[number]): HTMLElement {
+  const thumb = el('span', {
+    className: 'qv-swatch-chip qv-template-mini',
+    style: {
+      background:
+        preset.bgMode === 'linear-gradient'
+          ? `linear-gradient(${preset.bgGradientAngle ?? 155}deg, ${preset.backgroundColor}, ${preset.gradientEndColor ?? preset.accentColor})`
+          : preset.bgMode === 'radial-gradient'
+            ? `radial-gradient(circle at 50% 35%, ${preset.gradientEndColor ?? preset.accentColor}, ${preset.backgroundColor})`
+            : preset.backgroundColor,
+      borderColor: preset.accentColor,
+      color: preset.accentColor,
+    },
+  });
+
+  const miniSvg = svgEl('svg', { viewBox: '0 0 36 52', width: 36, height: 52, fill: 'none' });
+  if (preset.id === 'blank') {
+    miniSvg.appendChild(
+      svgEl('rect', { x: 5, y: 5, width: 26, height: 42, stroke: 'currentColor', 'stroke-opacity': 0.35, 'stroke-dasharray': '2 2', 'stroke-width': 1 }),
+    );
+  } else {
+    if (preset.id === 'art-deco-arch') {
+      miniSvg.appendChild(svgEl('path', { d: 'M5 46V16a13 13 0 0 1 26 0v30Z', stroke: preset.accentColor, 'stroke-width': 1.2 }));
+    } else if (preset.id === 'celestial-astrolabe') {
+      miniSvg.append(
+        svgEl('circle', { cx: 18, cy: 30, r: 9, stroke: preset.accentColor, 'stroke-width': 1 }),
+        svgEl('circle', { cx: 18, cy: 30, r: 5, stroke: preset.textColor, 'stroke-width': 0.8 }),
+      );
+    } else if (preset.id === 'noir-thriller') {
+      miniSvg.append(
+        svgEl('polygon', { points: '36,20 36,52 12,52', fill: preset.accentColor, 'fill-opacity': 0.45 }),
+        svgEl('line', { x1: 5, y1: 27, x2: 31, y2: 27, stroke: preset.accentColor, 'stroke-width': 1.8 }),
+      );
+    } else if (preset.id === 'swiss-grid') {
+      miniSvg.append(
+        svgEl('rect', { x: 4, y: 6, width: 28, height: 4, fill: preset.accentColor }),
+        svgEl('line', { x1: 4, y1: 37, x2: 32, y2: 37, stroke: preset.textColor, 'stroke-width': 1.2 }),
+      );
+    } else if (preset.id === 'imperial-crest') {
+      miniSvg.append(
+        svgEl('polygon', { points: '8,4 28,4 32,8 32,44 28,48 8,48 4,44 4,8', stroke: preset.accentColor, 'stroke-width': 1.1 }),
+        svgEl('path', { d: 'M12 28h12v7l-6 5-6-5v-7z', stroke: preset.accentColor, 'stroke-width': 1.1 }),
+      );
+    } else if (preset.id === 'sci-fi-monolith') {
+      miniSvg.append(
+        svgEl('circle', { cx: 18, cy: 29, r: 8, stroke: preset.accentColor, 'stroke-width': 1.1 }),
+        svgEl('polygon', { points: '18,23 22,29 18,35 14,29', fill: preset.accentColor, 'fill-opacity': 0.6 }),
+      );
+    } else if (preset.id === 'minimal-spine') {
+      miniSvg.appendChild(svgEl('rect', { x: 4, y: 5, width: 2.5, height: 42, fill: preset.accentColor }));
+    } else if (preset.id === 'editorial-band') {
+      miniSvg.appendChild(svgEl('rect', { x: 0, y: 31, width: 36, height: 3, fill: preset.accentColor }));
+    } else {
+      miniSvg.appendChild(svgEl('rect', { x: 4, y: 4, width: 28, height: 44, stroke: preset.accentColor, 'stroke-width': 1.1 }));
+    }
+    miniSvg.append(
+      svgEl('line', { x1: 9, y1: 14, x2: 27, y2: 14, stroke: preset.textColor, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
+      svgEl('line', { x1: 12, y1: 19, x2: 24, y2: 19, stroke: preset.textColor, 'stroke-opacity': 0.7, 'stroke-width': 1.4, 'stroke-linecap': 'round' }),
+      svgEl('line', { x1: 11, y1: 42, x2: 25, y2: 42, stroke: preset.textColor, 'stroke-opacity': 0.85, 'stroke-width': 1.4, 'stroke-linecap': 'round' }),
+    );
+  }
+  thumb.appendChild(miniSvg);
+  return thumb;
 }
 
 export function renderCoverStudio(container: HTMLElement, rawActions: AppActions): void {
@@ -315,7 +520,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
   const state = actions.getState();
   const project = normalizeProjectDefaults(state.project);
-  const cover = project.cover ?? defaultBookCover(project);
+  const cover = ensureCoverDefaults(project.cover ?? defaultBookCover(project), project);
   const identity = ensureAuthorIdentity(project);
   const penName = identity.penName || project.author;
   const trim = TRIM_SPECS[project.typography.trimSize];
@@ -326,6 +531,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const pathLayers = cover.pathLayers ?? [];
   const variants = cover.variants ?? [];
   const comments = cover.comments ?? [];
+  const uploadedAssets = mergeUploadedAssets(cover.uploadedAssets ?? []);
   const isDesktopProCover = isTauriRuntime();
 
   if (!isDesktopProCover && (activeToolTab === 'draw' || activeToolTab === 'variants' || activeToolTab === 'collab')) {
@@ -340,33 +546,138 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const snapGridEnabled = cover.snapToGrid !== false;
   const showGridOverlay = Boolean(cover.showGrid);
   const showBleedGuides = cover.showGuides !== false;
-  const gridStepPct = Math.max(2, Math.min(10, cover.gridSizePx ?? 4));
+  const gridStepPct = clamp(cover.gridSizePx ?? 4, 2, 10);
   const detailMode: ToolbarDisplayMode = state.settings.toolbarDisplayMode;
 
-  const selectedTextLayer = activeSelectionKind === 'text'
-    ? textLayers.find((t) => t.id === activeLayerId) ?? null
-    : null;
-  const selectedShapeLayer = activeSelectionKind === 'shape'
-    ? shapeLayers.find((s) => s.id === activeLayerId) ?? null
-    : null;
-  const selectedGraphicLayer = activeSelectionKind === 'graphic'
-    ? graphicLayers.find((g) => g.id === activeLayerId) ?? null
-    : null;
-  const selectedPathLayer = activeSelectionKind === 'path'
-    ? pathLayers.find((p) => p.id === activeLayerId) ?? null
-    : null;
+  const selectedTextLayer =
+    activeSelectionKind === 'text' ? textLayers.find((t) => t.id === activeLayerId) ?? null : null;
+  const selectedShapeLayer =
+    activeSelectionKind === 'shape' ? shapeLayers.find((s) => s.id === activeLayerId) ?? null : null;
+  const selectedGraphicLayer =
+    activeSelectionKind === 'graphic' ? graphicLayers.find((g) => g.id === activeLayerId) ?? null : null;
+  const selectedPathLayer =
+    activeSelectionKind === 'path' ? pathLayers.find((p) => p.id === activeLayerId) ?? null : null;
 
-  // Fallback safely if activeLayerId was deleted
   if (
     (activeSelectionKind === 'text' && !selectedTextLayer) ||
     (activeSelectionKind === 'shape' && !selectedShapeLayer) ||
     (activeSelectionKind === 'graphic' && !selectedGraphicLayer) ||
-    (activeSelectionKind === 'path' && !selectedPathLayer)
+    (activeSelectionKind === 'path' && !selectedPathLayer) ||
+    (activeSelectionKind === 'barcode' && !cover.barcode)
   ) {
     clearCoverSelection();
   }
 
+  const getSelectedLayersList = (): string[] => {
+    const keys = new Set(Array.from(selectedLayerKeys));
+    if (activeSelectionKind === 'element' && activeElementKey) {
+      keys.add(keyForSelection('element', activeElementKey));
+    } else if (activeSelectionKind === 'face-block' && activeFaceElementKey) {
+      keys.add(keyForSelection('face-block', activeFaceElementKey));
+    } else if (activeSelectionKind === 'barcode') {
+      keys.add('barcode:main');
+    } else if (activeSelectionKind !== 'none' && activeLayerId) {
+      keys.add(keyForSelection(activeSelectionKind, activeLayerId));
+    }
+    return Array.from(keys);
+  };
+
+  const selectedKeysList = getSelectedLayersList();
+  const hasSelection = selectedKeysList.length > 0 && activeSelectionKind !== 'none';
+
+  // Persist upload onto project cover + localStorage shelf
+  const registerUploadedAsset = (c: BookCoverConfig, name: string, url: string, kind: 'svg' | 'image'): BookCoverConfig => {
+    const cleanName = name.replace(/\.(svg|png|jpe?g|webp)$/i, '').slice(0, 38) || 'Artwork';
+    const nextAsset: CoverUploadedAsset = {
+      id: newId('up'),
+      name: cleanName,
+      dataUrl: url,
+      kind,
+      addedAt: new Date().toISOString(),
+    };
+    const merged = [nextAsset, ...mergeUploadedAssets(c.uploadedAssets ?? []).filter((a) => a.dataUrl !== url)].slice(0, 24);
+    writeUploadedShelf(merged);
+    return { ...c, uploadedAssets: merged };
+  };
+
+  const addDroppedGraphicToFace = async (face: CoverFaceId, file: File, xPct = 50, yPct = 50) => {
+    try {
+      const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+      const url = await downscaleImageFileToDataUrl(file, 1000);
+      const layer = createGraphicLayerFromDataUrl(face, file.name, url, isSvg ? 'svg' : 'image');
+      layer.xPct = clamp(Math.round(xPct), 6, 94);
+      layer.yPct = clamp(Math.round(yPct), 6, 94);
+      layer.zIndex = 24;
+      setSingleSelection(cover, 'graphic', layer.id, false);
+      mutateCover(actions, (c) => {
+        const updated = registerUploadedAsset(c, file.name, url, isSvg ? 'svg' : 'image');
+        return {
+          ...updated,
+          graphicLayers: [...(updated.graphicLayers ?? []), layer],
+        };
+      });
+      actions.notify(`Placed "${layer.name}" on ${face} cover`);
+    } catch (err) {
+      actions.notify(err instanceof Error ? err.message : 'Unsupported image or SVG file.');
+    }
+  };
+
+  const placeStudioPayloadAt = (face: CoverFaceId, payload: StudioDragPayload, xPct = 50, yPct = 50) => {
+    const cx = clamp(Number(xPct.toFixed(1)), 10, 90);
+    const cy = clamp(Number(yPct.toFixed(1)), 10, 90);
+    if (payload.kind === 'text') {
+      const created = createTextLayer(face, payload.sample || 'Display Copy', cover.textColor);
+      created.fontSize = payload.fontSize ?? 22;
+      created.fontWeight = payload.fontWeight ?? '600';
+      created.uppercase = Boolean(payload.uppercase);
+      created.widthPct = 72;
+      created.xPct = cx;
+      created.yPct = cy;
+      created.zIndex = 28;
+      setSingleSelection(cover, 'text', created.id, false);
+      activeInspectorTab = 'properties';
+      mutateCover(actions, (c) => ({ ...c, textLayers: [...(c.textLayers ?? []), created] }));
+      return;
+    }
+    if (payload.kind === 'shape' && payload.shapeKind) {
+      const shape = createShapeLayer(face, payload.shapeKind, cover.accentColor);
+      shape.xPct = cx;
+      shape.yPct = cy;
+      shape.zIndex = 22;
+      setSingleSelection(cover, 'shape', shape.id, false);
+      activeInspectorTab = 'properties';
+      mutateCover(actions, (c) => ({ ...c, shapeLayers: [...(c.shapeLayers ?? []), shape] }));
+      return;
+    }
+    if ((payload.kind === 'ornament' || payload.kind === 'upload') && payload.dataUrl) {
+      const layer = createGraphicLayerFromDataUrl(face, payload.label || 'Artwork', payload.dataUrl, payload.assetKind ?? 'svg');
+      layer.xPct = cx;
+      layer.yPct = cy;
+      layer.zIndex = 24;
+      setSingleSelection(cover, 'graphic', layer.id, false);
+      activeInspectorTab = 'properties';
+      mutateCover(actions, (c) => ({ ...c, graphicLayers: [...(c.graphicLayers ?? []), layer] }));
+      return;
+    }
+    if (payload.kind === 'barcode') {
+      const nextBc: CoverBarcodeConfig = {
+        ...(cover.barcode ?? defaultCoverBarcode(project)),
+        visible: true,
+        face,
+        xPct: cx,
+        yPct: cy,
+      };
+      activeSelectionKind = 'barcode';
+      activeEditFace = face;
+      activeInspectorTab = 'properties';
+      selectedLayerKeys.clear();
+      selectedLayerKeys.add('barcode:main');
+      mutateCover(actions, (c) => ({ ...c, showBarcodeBox: true, barcode: nextBc }));
+    }
+  };
+
   // Hidden file pickers
+  const scopeBackdropTarget = (): 'all' | 'front' | 'back' | 'spine' => cover.bgApplyScope ?? 'all';
   const artFileInput = el('input', {
     attrs: { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/svg+xml,.svg' },
     style: { display: 'none' },
@@ -377,8 +688,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         if (!file) return;
         try {
           const url = await downscaleImageFileToDataUrl(file, 1400);
-          mutateCover(actions, (c) => ({ ...c, backgroundImageDataUrl: url }));
-          actions.notify('Updated front cover background image');
+          const sc = scopeBackdropTarget();
+          mutateCover(actions, (c) => {
+            const withShelf = registerUploadedAsset(c, file.name, url, file.type === 'image/svg+xml' ? 'svg' : 'image');
+            if (sc === 'back') return { ...withShelf, backBackgroundImageDataUrl: url };
+            if (sc === 'spine') return { ...withShelf, spineBackgroundImageDataUrl: url };
+            return { ...withShelf, backgroundImageDataUrl: url };
+          });
+          actions.notify(`Updated backdrop image (${sc === 'all' ? 'All Cover Parts' : sc})`);
         } catch (err) {
           actions.notify(err instanceof Error ? err.message : 'Cover upload failed.');
         }
@@ -399,24 +716,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     },
   });
 
-  const addDroppedGraphicToFace = async (face: CoverFaceId, file: File) => {
-    try {
-      const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
-      const url = await downscaleImageFileToDataUrl(file, 1000);
-      const layer = createGraphicLayerFromDataUrl(face, file.name, url, isSvg ? 'svg' : 'image');
-      activeSelectionKind = 'graphic';
-      activeLayerId = layer.id;
-      mutateCover(actions, (c) => ({
-        ...c,
-        graphicLayers: [...(c.graphicLayers ?? []), layer],
-      }));
-      actions.notify(`Placed "${layer.name}" on ${face} cover`);
-    } catch (err) {
-      actions.notify(err instanceof Error ? err.message : 'Unsupported image or SVG file.');
-    }
-  };
-
-  // --- Studio Top Command Bar (Face, Undo/Redo, Grid/Snap/Guides, Zoom, Detail Mode, Export) ---
+  // --- Studio Top Command Bar ---
   const wrapModeSel = el(
     'select',
     {
@@ -494,16 +794,20 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       if (ev.key === 'Escape') closePop();
     };
     const addItem = (label: string, onClick: () => void | Promise<void>) =>
-      el('button', {
-        className: 'qv-tab-picker-item',
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            closePop();
-            void onClick();
+      el(
+        'button',
+        {
+          className: 'qv-tab-picker-item',
+          attrs: { type: 'button' },
+          on: {
+            click: () => {
+              closePop();
+              void onClick();
+            },
           },
         },
-      }, el('span', { className: 'qv-tab-picker-title', text: label }));
+        el('span', { className: 'qv-tab-picker-title', text: label }),
+      );
 
     const pop = el(
       'div',
@@ -585,14 +889,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         'magnet',
         'Snap',
         snapGridEnabled,
-        'Snap layers to magnetic alignment guides (hold Ctrl while dragging to bypass)',
+        'Magnetic grid snapping (hold Ctrl while dragging to bypass)',
         () => mutateCover(actions, (c) => ({ ...c, snapToGrid: !snapGridEnabled }), true, false),
       ),
       makeToolToggleBtn(
         'guides',
         'Bleed',
         showBleedGuides,
-        'Show print trim and 0.125" safe-zone guides',
+        'Show print trim and safe-zone margin border',
         () => mutateCover(actions, (c) => ({ ...c, showGuides: !showBleedGuides }), true, false),
       ),
     ),
@@ -602,12 +906,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       makeToolToggleBtn('zoom-out', 'Zoom Out', false, 'Zoom canvas out (min 10%)', () => {
         const step = studioZoom <= 0.5 ? 0.05 : 0.15;
         const target = Math.max(0.1, Number((studioZoom - step).toFixed(2)));
-        if (zoomNavController) {
-          zoomNavController.applyZoom(target);
-        } else {
-          studioZoom = target;
-          renderCoverStudio(container, actions);
-        }
+        zoomNavController?.applyZoom(target);
       }),
       el('button', {
         className: 'bv-mini-btn',
@@ -615,18 +914,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         text: `${Math.round(studioZoom * 100)}%`,
         tooltip: { title: 'Reset Zoom (Ctrl/Cmd + 0)', short: 'Click to reset zoom to 100% and center canvas.' },
         attrs: { type: 'button' },
-        on: {
-          click: () => {
-            if (zoomNavController) {
-              zoomNavController.resetView();
-            } else {
-              studioZoom = 1;
-              studioPanX = 0;
-              studioPanY = 0;
-              renderCoverStudio(container, actions);
-            }
-          },
-        },
+        on: { click: () => zoomNavController?.resetView() },
       }),
       el(
         'select',
@@ -638,20 +926,12 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           on: {
             change: (ev) => {
               const sel = ev.currentTarget as HTMLSelectElement;
-              const val = sel.value;
-              if (val === 'fit') {
+              if (sel.value === 'fit') {
                 zoomNavController?.fitArtboard();
                 return;
               }
-              const parsed = Number.parseFloat(val);
-              if (Number.isFinite(parsed) && parsed > 0) {
-                if (zoomNavController) {
-                  zoomNavController.applyZoom(parsed);
-                } else {
-                  studioZoom = parsed;
-                  renderCoverStudio(container, actions);
-                }
-              }
+              const parsed = Number.parseFloat(sel.value);
+              if (Number.isFinite(parsed) && parsed > 0) zoomNavController?.applyZoom(parsed);
             },
           },
         },
@@ -666,10 +946,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         ...COVER_ZOOM_PRESETS.map((preset) =>
           el('option', {
             text: `${Math.round(preset * 100)}%`,
-            attrs: {
-              value: String(preset),
-              selected: Math.abs(preset - studioZoom) < 0.005,
-            },
+            attrs: { value: String(preset), selected: Math.abs(preset - studioZoom) < 0.005 },
           }),
         ),
         el('option', { text: 'Fit to Window', attrs: { value: 'fit' } }),
@@ -677,32 +954,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       makeToolToggleBtn('zoom-in', 'Zoom In', false, 'Zoom canvas in (max 500%)', () => {
         const step = studioZoom < 0.5 ? 0.05 : 0.25;
         const target = Math.min(5, Number((studioZoom + step).toFixed(2)));
-        if (zoomNavController) {
-          zoomNavController.applyZoom(target);
-        } else {
-          studioZoom = target;
-          renderCoverStudio(container, actions);
-        }
+        zoomNavController?.applyZoom(target);
       }),
       el('button', {
         className: 'bv-mini-btn',
         text: 'Fit',
         tooltip: { title: 'Fit Cover to Viewport', short: 'Scale artboard cleanly to available canvas space.' },
         attrs: { type: 'button' },
-        on: {
-          click: () => {
-            if (zoomNavController) {
-              zoomNavController.fitArtboard();
-            } else {
-              const scrollEl = container.querySelector<HTMLElement>('.qv-studio-canvas-scroll');
-              const faceUnits = coverWrapMode === 'full-wrap' ? 2.2 : coverWrapMode === 'dust-jacket' ? 3.1 : 1;
-              studioZoom = computeFitZoom(scrollEl?.clientWidth ?? 640, scrollEl?.clientHeight ?? 620, frontW * faceUnits, frontH);
-              studioPanX = 0;
-              studioPanY = 0;
-              renderCoverStudio(container, actions);
-            }
-          },
-        },
+        on: { click: () => zoomNavController?.fitArtboard() },
       }),
       detailModeSel,
       el(
@@ -730,20 +989,19 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     ),
   );
 
-  // --- Left Vector & Layout Tool Rail + Drawer ---
+  // --- Left Rail (no Jacket tab; hover tooltips placed to the RIGHT) ---
   const toolTabs: Array<{ id: StudioToolTab; ic: IconName; label: string; desc: string }> = [
-    { id: 'templates', ic: 'cover', label: 'Templates', desc: 'Style presets & palette' },
-    { id: 'text', ic: 'type-tool', label: 'Text', desc: 'Add display headlines' },
-    { id: 'shapes', ic: 'shapes', label: 'Shapes', desc: 'Vector geometry & rules' },
-    { id: 'ornaments', ic: 'ornament', label: 'Elements', desc: 'Seals, dividers & crests' },
-    { id: 'uploads', ic: 'image', label: 'Uploads', desc: 'SVG, PNG & image URLs' },
-    { id: 'background', ic: 'palette', label: 'Backdrop', desc: 'Gradients & photo FX' },
-    { id: 'jacket', ic: 'book', label: 'Jacket', desc: 'Back, spine & flaps' },
+    { id: 'templates', ic: 'cover', label: 'Templates', desc: 'Blank canvas, cover designs, fonts & palettes' },
+    { id: 'text', ic: 'type-tool', label: 'Text', desc: 'Click or drag typography layers onto any face' },
+    { id: 'shapes', ic: 'shapes', label: 'Shapes', desc: 'Click or drag shapes & frames onto any face' },
+    { id: 'ornaments', ic: 'ornament', label: 'Ornaments', desc: 'Emblems, dividers & scanner code blocks' },
+    { id: 'uploads', ic: 'image', label: 'Uploads', desc: 'Uploaded artwork shelf & drag-and-drop placement' },
+    { id: 'background', ic: 'palette', label: 'Backdrop', desc: 'Gradients, colors & photo FX for all cover parts' },
     ...(isDesktopProCover
       ? [
-          { id: 'draw' as const, ic: 'draft-sheet' as const, label: 'Draw', desc: 'Vector pen & freehand strokes' },
-          { id: 'variants' as const, ic: 'split' as const, label: 'Drafts', desc: 'Compare cover design variants' },
-          { id: 'collab' as const, ic: 'collab' as const, label: 'Collab', desc: 'Review pins & .qvdesign share' },
+          { id: 'draw' as const, ic: 'draft-sheet' as const, label: 'Draw', desc: 'Freehand brush & pen strokes' },
+          { id: 'variants' as const, ic: 'split' as const, label: 'Drafts', desc: 'Save & compare cover drafts' },
+          { id: 'collab' as const, ic: 'collab' as const, label: 'Collab', desc: 'Review pins & .qvdesign exchange' },
         ]
       : []),
   ];
@@ -756,7 +1014,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         {
           className: `qv-rail-btn${activeToolTab === t.id ? ' is-active' : ''}`,
           attrs: { type: 'button', 'aria-label': t.label },
-          tooltip: { title: t.label, short: t.desc },
+          tooltip: { title: t.label, short: t.desc, placement: 'right' },
           on: {
             click: () => {
               activeToolTab = t.id;
@@ -773,6 +1031,24 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const leftBody = el('div', { className: 'qv-studio-left-body' });
   const fontChoices = getAllAvailableFontChoices();
 
+  const wireDraggableAsset = (node: HTMLElement, payload: StudioDragPayload) => {
+    node.setAttribute('draggable', 'true');
+    node.addEventListener('dragstart', (e) => {
+      activeAssetDrag = payload;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        try {
+          e.dataTransfer.setData('application/x-quillvibe-asset', JSON.stringify(payload));
+        } catch {
+          // Fallback to activeAssetDrag
+        }
+      }
+    });
+    node.addEventListener('dragend', () => {
+      activeAssetDrag = null;
+    });
+  };
+
   if (activeToolTab === 'templates') {
     const presetGrid = el('div', { className: 'qv-template-grid' });
     for (const preset of COVER_TEMPLATES) {
@@ -782,23 +1058,16 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           {
             className: `qv-template-swatch${cover.template === preset.id ? ' is-active' : ''}`,
             attrs: { type: 'button' },
+            tooltip: {
+              title: preset.label,
+              short: preset.id === 'blank' ? 'Switch to an unadorned cover template.' : `Apply ${preset.label} colors, shapes & emblems.`,
+              placement: 'right',
+            },
             on: {
-              click: () =>
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  template: preset.id as CoverTemplateId,
-                  backgroundColor: preset.backgroundColor,
-                  backBackgroundColor: preset.backgroundColor,
-                  spineBackgroundColor: preset.backgroundColor,
-                  accentColor: preset.accentColor,
-                  textColor: preset.textColor,
-                })),
+              click: () => mutateCover(actions, (c) => applyTemplateToCover(c, preset.id as CoverTemplateId, project)),
             },
           },
-          el('span', {
-            className: 'qv-swatch-chip',
-            style: { background: preset.backgroundColor, borderColor: preset.accentColor },
-          }),
+          buildTemplateSwatchThumb(preset),
           el('span', { className: 'qv-swatch-name', text: preset.label }),
         ),
       );
@@ -816,16 +1085,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             })),
         },
       },
-      el('option', {
-        text: 'Use Interior Book Typeface',
-        attrs: { value: '', selected: !cover.customFontFamily },
-      }),
-      ...fontChoices.map((f) =>
-        el('option', {
-          text: f.label,
-          attrs: { value: f.id, selected: cover.customFontFamily === f.id },
-        }),
-      ),
+      el('option', { text: 'Use Interior Book Typeface', attrs: { value: '', selected: !cover.customFontFamily } }),
+      ...fontChoices.map((f) => el('option', { text: f.label, attrs: { value: f.id, selected: cover.customFontFamily === f.id } })),
     );
 
     const colorInput = (val: string, cb: (hex: string) => void) =>
@@ -836,7 +1097,22 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
 
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Style Templates' }),
+      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+        el('span', { className: 'bv-panel-title', text: 'Templates & Palettes' }),
+        el('button', {
+          className: 'bv-mini-btn',
+          text: 'Clear All Layers',
+          tooltip: { title: 'Start Fresh Blank Design', short: 'Remove all placed shapes, graphics, paths & custom text.', placement: 'right' },
+          attrs: { type: 'button' },
+          on: {
+            click: () => {
+              clearCoverSelection();
+              mutateCover(actions, (c) => resetCoverToBlank(c, project));
+              actions.notify('Reset cover studio to clean blank canvas');
+            },
+          },
+        }),
+      ),
       presetGrid,
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Master Cover Font' }), coverFontSel),
       el(
@@ -850,47 +1126,49 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       ),
     );
   } else if (activeToolTab === 'text') {
-    const addTextBtn = (label: string, sample: string, size: number, weight: '400' | '500' | '600' | '700', upper = false) =>
-      el(
+    const addTextCard = (label: string, sample: string, size: number, weight: '400' | '500' | '600' | '700', upper = false) => {
+      const btn = el(
         'button',
         {
-          className: 'bv-btn',
-          style: { justifyContent: 'flex-start', width: '100%' },
+          className: 'bv-btn qv-drag-asset-btn',
+          style: { justifyContent: 'space-between', width: '100%' },
           attrs: { type: 'button' },
+          tooltip: { title: label, short: 'Click to add or drag onto any cover face.', placement: 'right' },
           on: {
-            click: () => {
-              const created = createTextLayer(activeTargetFace(), sample, cover.textColor);
-              created.fontSize = size;
-              created.fontWeight = weight;
-              created.uppercase = upper;
-              activeSelectionKind = 'text';
-              activeLayerId = created.id;
-              mutateCover(actions, (c) => ({
-                ...c,
-                textLayers: [...(c.textLayers ?? []), created],
-              }));
-            },
+            click: () =>
+              placeStudioPayloadAt(activeTargetFace(), {
+                kind: 'text',
+                sample,
+                fontSize: size,
+                fontWeight: weight,
+                uppercase: upper,
+              }),
           },
         },
-        icon('type-tool', 14),
-        label,
+        el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' } }, icon('type-tool', 14), label),
+        el('span', { className: 'bv-mono-tag', text: `${size}px` }),
       );
+      wireDraggableAsset(btn, { kind: 'text', sample, fontSize: size, fontWeight: weight, uppercase: upper });
+      return btn;
+    };
 
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Add Typography Layers' }),
-      addTextBtn('Display Headline', 'A NEW EDITION', 28, '700', true),
-      addTextBtn('Review / Praise Quote', '“A luminous work of rare craft.” — Review', 13, '400', false),
-      addTextBtn('Award / Series Tagline', 'VOLUME ONE — UNABRIDGED', 11, '600', true),
+      el('span', { className: 'bv-panel-title', text: 'Typography Layers' }),
+      el('p', { className: 'bv-label', text: 'Click a style or drag directly onto any cover face.' }),
+      addTextCard('Display Title', 'A NEW EDITION', 30, '700', true),
+      addTextCard('Chapter / Series Kicker', 'BOOK ONE · COLLECTOR PRESS', 12, '600', true),
+      addTextCard('Subheading / Tagline', 'An Unforgettable Literary Tale', 17, '500', false),
+      addTextCard('Praise / Review Quote', '“Luminous prose from the opening line.”', 13, '400', false),
+      addTextCard('Body Paragraph Block', 'Add custom commentary, notes, or edition credits anywhere on your cover.', 12, '400', false),
       el('span', { className: 'bv-panel-title', text: 'Core Book Fields', style: { marginTop: '8px' } }),
       ...(['title', 'subtitle', 'author', 'edition', 'signature'] as CoverElementKey[]).map((key) =>
         el('button', {
           className: `bv-mini-btn${activeSelectionKind === 'element' && activeElementKey === key ? ' is-active' : ''}`,
-          text: ['Select', key.charAt(0).toUpperCase() + key.slice(1)].join(' '),
+          text: key.charAt(0).toUpperCase() + key.slice(1),
           attrs: { type: 'button' },
           on: {
             click: () => {
-              activeSelectionKind = 'element';
-              activeElementKey = key;
+              setSingleSelection(cover, 'element', key, false);
               activeInspectorTab = 'properties';
               renderCoverStudio(container, actions);
             },
@@ -899,84 +1177,86 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       ),
     );
   } else if (activeToolTab === 'shapes') {
-    const shapesCatalog: Array<{ kind: CoverShapeKind; label: string }> = [
-      { kind: 'rect', label: 'Solid Block / Panel' },
-      { kind: 'rounded-rect', label: 'Rounded Card Box' },
-      { kind: 'circle', label: 'Geometric Circle Seal' },
-      { kind: 'triangle', label: 'Triangle' },
-      { kind: 'arrow', label: 'Arrow Pointer' },
-      { kind: 'star', label: 'Five-Point Star' },
-      { kind: 'polygon', label: 'Hexagon Crest' },
-      { kind: 'line', label: 'Horizontal Rule Line' },
-      { kind: 'frame', label: 'Foil Border Frame' },
-      { kind: 'badge', label: 'Top Ribbon Pill' },
-    ];
+    const grid = el('div', { className: 'qv-asset-grid' });
+    for (const item of SHAPES_CATALOG) {
+      const btn = el(
+        'button',
+        {
+          className: 'qv-asset-tile',
+          attrs: { type: 'button' },
+          tooltip: { title: item.label, short: 'Click to insert or drag directly onto the cover.', placement: 'right' },
+          on: { click: () => placeStudioPayloadAt(activeTargetFace(), { kind: 'shape', shapeKind: item.kind }) },
+        },
+        renderMiniShapeIcon(item.kind),
+        el('span', { className: 'qv-asset-tile-label', text: item.label }),
+      );
+      wireDraggableAsset(btn, { kind: 'shape', shapeKind: item.kind });
+      grid.appendChild(btn);
+    }
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Vector Shapes & Frames' }),
-      ...shapesCatalog.map((item) =>
-        el(
-          'button',
-          {
-            className: 'bv-btn',
-            style: { justifyContent: 'flex-start', width: '100%' },
-            attrs: { type: 'button' },
-            on: {
-              click: () => {
-                const shape = createShapeLayer(activeTargetFace(), item.kind, cover.accentColor);
-                activeSelectionKind = 'shape';
-                activeLayerId = shape.id;
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  shapeLayers: [...(c.shapeLayers ?? []), shape],
-                }));
-              },
-            },
-          },
-          icon('shapes', 14),
-          item.label,
-        ),
-      ),
+      el('span', { className: 'bv-panel-title', text: 'SHAPES & FRAMES' }),
+      el('p', { className: 'bv-label', text: 'Drag any shape or frame directly onto the cover board.' }),
+      grid,
     );
   } else if (activeToolTab === 'ornaments') {
-    leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Vector Ornaments & Emblems' }),
-      ...BUILT_IN_COVER_ORNAMENTS.map((orn) =>
-        el(
-          'button',
-          {
-            className: 'bv-btn',
-            style: { justifyContent: 'flex-start', width: '100%' },
-            attrs: { type: 'button' },
-            on: {
-              click: () => {
-                const layer = createGraphicLayerFromDataUrl(
-                  activeTargetFace(),
-                  orn.name,
-                  encodeSvgStringToDataUrl(orn.svgMarkup),
-                  'svg',
-                );
-                activeSelectionKind = 'graphic';
-                activeLayerId = layer.id;
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  graphicLayers: [...(c.graphicLayers ?? []), layer],
-                }));
-              },
-            },
+    const grid = el('div', { className: 'qv-asset-grid' });
+    for (const orn of BUILT_IN_COVER_ORNAMENTS) {
+      const svgUrl = encodeSvgStringToDataUrl(orn.svgMarkup);
+      const btn = el(
+        'button',
+        {
+          className: 'qv-asset-tile',
+          attrs: { type: 'button' },
+          tooltip: { title: orn.name, short: 'Click to place or drag directly onto the cover.', placement: 'right' },
+          on: {
+            click: () =>
+              placeStudioPayloadAt(activeTargetFace(), {
+                kind: 'ornament',
+                label: orn.name,
+                dataUrl: svgUrl,
+                assetKind: 'svg',
+              }),
           },
-          icon('ornament', 14),
-          orn.name,
-        ),
-      ),
+        },
+        el('img', {
+          attrs: { src: svgUrl, alt: orn.name },
+          style: { width: '34px', height: '24px', objectFit: 'contain', pointerEvents: 'none' },
+        }),
+        el('span', { className: 'qv-asset-tile-label', text: orn.name }),
+      );
+      wireDraggableAsset(btn, { kind: 'ornament', label: orn.name, dataUrl: svgUrl, assetKind: 'svg' });
+      grid.appendChild(btn);
+    }
+
+    const bcTile = el(
+      'button',
+      {
+        className: 'qv-asset-tile',
+        attrs: { type: 'button' },
+        tooltip: { title: 'Scanner / ISBN Barcode', short: 'Add or select the movable ISBN / Code-128 / QR block.', placement: 'right' },
+        on: {
+          click: () =>
+            placeStudioPayloadAt(activeTargetFace() === 'spine' ? 'back' : activeTargetFace(), {
+              kind: 'barcode',
+              label: 'Scanner Code',
+            }),
+        },
+      },
+      icon('barcode', 22),
+      el('span', { className: 'qv-asset-tile-label', text: 'Scanner Code' }),
+    );
+    wireDraggableAsset(bcTile, { kind: 'barcode', label: 'Scanner Code' });
+    grid.appendChild(bcTile);
+
+    leftBody.append(
+      el('span', { className: 'bv-panel-title', text: 'ORNAMENTS & EMBLEMS' }),
+      el('p', { className: 'bv-label', text: 'Drag emblems, dividers, or scanner codes onto any cover face.' }),
+      grid,
     );
   } else if (activeToolTab === 'uploads') {
     const pasteUrlIn = el('input', {
       className: 'bv-input',
-      attrs: {
-        type: 'url',
-        placeholder: 'https://example.com/artwork.png',
-        'aria-label': 'Paste image URL',
-      },
+      attrs: { type: 'url', placeholder: 'https://example.com/artwork.png', 'aria-label': 'Paste image URL' },
     });
     const pasteStatusEl = el('div', { className: 'bv-label' });
     const applyPastedUrl = async (asBackground: boolean) => {
@@ -985,32 +1265,113 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         pasteStatusEl.textContent = 'Enter an https:// image URL or data:image URI first.';
         return;
       }
-      pasteStatusEl.textContent = 'Downloading & embedding image locally…';
+      pasteStatusEl.textContent = 'Downloading & embedding locally…';
       try {
         const embeddedUrl = await loadImageUrlAsDataUrl(raw, 1400);
         if (asBackground) {
-          mutateCover(actions, (c) => ({ ...c, backgroundImageDataUrl: embeddedUrl }));
-          actions.notify('Embedded remote image as cover background');
+          const sc = scopeBackdropTarget();
+          mutateCover(actions, (c) => {
+            const withShelf = registerUploadedAsset(c, 'Remote Artwork', embeddedUrl, 'image');
+            if (sc === 'back') return { ...withShelf, backBackgroundImageDataUrl: embeddedUrl };
+            if (sc === 'spine') return { ...withShelf, spineBackgroundImageDataUrl: embeddedUrl };
+            return { ...withShelf, backgroundImageDataUrl: embeddedUrl };
+          });
+          actions.notify('Embedded remote image as cover backdrop');
         } else {
           const face = activeTargetFace();
-          const layer = createGraphicLayerFromDataUrl(face, 'Pasted Image', embeddedUrl, 'image');
-          activeSelectionKind = 'graphic';
-          activeLayerId = layer.id;
-          mutateCover(actions, (c) => ({
-            ...c,
-            graphicLayers: [...(c.graphicLayers ?? []), layer],
-          }));
-          actions.notify(`Placed pasted image on ${face} cover`);
+          const layer = createGraphicLayerFromDataUrl(face, 'Embedded Artwork', embeddedUrl, 'image');
+          setSingleSelection(cover, 'graphic', layer.id, false);
+          mutateCover(actions, (c) => {
+            const withShelf = registerUploadedAsset(c, 'Embedded Artwork', embeddedUrl, 'image');
+            return { ...withShelf, graphicLayers: [...(withShelf.graphicLayers ?? []), layer] };
+          });
+          actions.notify(`Placed image on ${face} cover`);
         }
         pasteUrlIn.value = '';
-        pasteStatusEl.textContent = 'Embedded locally for offline export.';
+        pasteStatusEl.textContent = 'Saved in Uploads library.';
       } catch (err) {
         pasteStatusEl.textContent = err instanceof Error ? err.message : 'Unable to load image URL.';
       }
     };
 
+    const shelfGrid = el('div', { className: 'qv-uploads-shelf' });
+    if (uploadedAssets.length === 0) {
+      shelfGrid.appendChild(
+        el('p', {
+          className: 'bv-label',
+          text: 'Uploaded SVGs, PNGs, and artworks appear here so you can drag and reuse them across faces.',
+        }),
+      );
+    } else {
+      for (const asset of uploadedAssets) {
+        const card = el('div', { className: 'qv-upload-card' });
+        const thumbBtn = el(
+          'button',
+          {
+            className: 'qv-upload-thumb-btn',
+            attrs: { type: 'button' },
+            tooltip: { title: asset.name, short: 'Click to place on active face or drag directly onto cover.', placement: 'right' },
+            on: {
+              click: () =>
+                placeStudioPayloadAt(activeTargetFace(), {
+                  kind: 'upload',
+                  label: asset.name,
+                  dataUrl: asset.dataUrl,
+                  assetKind: asset.kind,
+                }),
+            },
+          },
+          el('img', {
+            attrs: { src: asset.dataUrl, alt: asset.name },
+            style: { width: '100%', height: '62px', objectFit: 'contain', display: 'block', pointerEvents: 'none' },
+          }),
+          el('span', { className: 'qv-asset-tile-label', text: asset.name }),
+        );
+        wireDraggableAsset(thumbBtn, { kind: 'upload', label: asset.name, dataUrl: asset.dataUrl, assetKind: asset.kind });
+        const actionsRow = el(
+          'div',
+          { className: 'qv-upload-card-actions' },
+          el('button', {
+            className: 'bv-mini-btn',
+            text: 'Backdrop',
+            tooltip: { title: 'Use as Cover Backdrop', short: 'Apply this upload to the selected Backdrop part.', placement: 'right' },
+            attrs: { type: 'button' },
+            on: {
+              click: () => {
+                const sc = scopeBackdropTarget();
+                mutateCover(actions, (c) => {
+                  if (sc === 'back') return { ...c, backBackgroundImageDataUrl: asset.dataUrl };
+                  if (sc === 'spine') return { ...c, spineBackgroundImageDataUrl: asset.dataUrl };
+                  return { ...c, backgroundImageDataUrl: asset.dataUrl };
+                });
+                actions.notify(`Applied "${asset.name}" as backdrop`);
+              },
+            },
+          }),
+          el(
+            'button',
+            {
+              className: 'bv-icon-tiny',
+              attrs: { type: 'button', 'aria-label': `Remove ${asset.name} from shelf` },
+              tooltip: { title: 'Remove from Uploads Shelf', short: 'Removes thumbnail from library without deleting placed canvas layers.', placement: 'right' },
+              on: {
+                click: () => {
+                  const nextShelf = uploadedAssets.filter((x) => x.id !== asset.id && x.dataUrl !== asset.dataUrl);
+                  writeUploadedShelf(nextShelf);
+                  mutateCover(actions, (c) => ({ ...c, uploadedAssets: nextShelf }), true, false);
+                },
+              },
+            },
+            icon('trash', 12),
+          ),
+        );
+        card.append(thumbBtn, actionsRow);
+        shelfGrid.appendChild(card);
+      }
+    }
+
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Upload Graphics & Artwork' }),
+      el('span', { className: 'bv-panel-title', text: 'Uploaded Graphics & Artworks' }),
       el(
         'button',
         {
@@ -1019,7 +1380,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           on: { click: () => layerFileInput.click() },
         },
         icon('image', 14),
-        'Add SVG / Transparent PNG…',
+        'Upload Graphic / Photo Layer…',
       ),
       el(
         'button',
@@ -1028,50 +1389,295 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           attrs: { type: 'button' },
           on: { click: () => artFileInput.click() },
         },
-        cover.backgroundImageDataUrl ? 'Replace Cover Background…' : 'Upload Full Cover Photo…',
+        'Upload Cover Backdrop Photo…',
       ),
-      ...(cover.backgroundImageDataUrl
-        ? [
-            el('button', {
-              className: 'bv-mini-btn',
-              text: 'Remove Background Photo',
-              attrs: { type: 'button' },
-              on: { click: () => mutateCover(actions, (c) => ({ ...c, backgroundImageDataUrl: '' })) },
-            }),
-          ]
-        : []),
+      shelfGrid,
       ...(isDesktopProCover
         ? [
-            el('hr', { style: { border: '0', borderTop: '1px solid var(--border-subtle)', margin: '8px 0' } }),
+            el('hr', { style: { border: '0', borderTop: '1px solid var(--border-subtle)', margin: '6px 0' } }),
             el('span', { className: 'bv-panel-title', text: 'Paste Image URL (HTTPS)' }),
             pasteUrlIn,
             el(
               'div',
               { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
-              el('button', {
-                className: 'bv-mini-btn bv-btn-primary',
-                text: 'Add as Layer',
-                attrs: { type: 'button' },
-                on: { click: () => void applyPastedUrl(false) },
-              }),
-              el('button', {
-                className: 'bv-mini-btn',
-                text: 'Set as Backdrop',
-                attrs: { type: 'button' },
-                on: { click: () => void applyPastedUrl(true) },
-              }),
+              el('button', { className: 'bv-mini-btn bv-btn-primary', text: 'Add Layer', attrs: { type: 'button' }, on: { click: () => void applyPastedUrl(false) } }),
+              el('button', { className: 'bv-mini-btn', text: 'Set Backdrop', attrs: { type: 'button' }, on: { click: () => void applyPastedUrl(true) } }),
             ),
             pasteStatusEl,
           ]
-        : [
-            el('p', {
-              className: 'bv-label',
-              style: { marginTop: '8px' },
-              text: 'Vector path drawing, blend modes, side-by-side draft comparison, and .qvdesign collaboration packages are available in the free Desktop App.',
-            }),
-          ]),
+        : []),
       artFileInput,
       layerFileInput,
+    );
+  } else if (activeToolTab === 'background') {
+    const scope = scopeBackdropTarget();
+    const scopeSel = el(
+      'select',
+      {
+        className: 'bv-input',
+        on: {
+          change: () =>
+            mutateCover(
+              actions,
+              (c) => ({ ...c, bgApplyScope: scopeSel.value as 'all' | 'front' | 'back' | 'spine' }),
+              true,
+              false,
+            ),
+        },
+      },
+      el('option', { text: 'All Cover Parts (Front, Back, Spine & Flaps)', attrs: { value: 'all', selected: scope === 'all' } }),
+      el('option', { text: 'Front Cover Only', attrs: { value: 'front', selected: scope === 'front' } }),
+      el('option', { text: 'Back Cover & Flaps Only', attrs: { value: 'back', selected: scope === 'back' } }),
+      el('option', { text: 'Spine Only', attrs: { value: 'spine', selected: scope === 'spine' } }),
+    );
+
+    const activeFaceForScope: CoverFaceId = scope === 'back' ? 'back' : scope === 'spine' ? 'spine' : 'front';
+    const currentBd = resolveFaceBackdrop(cover, activeFaceForScope);
+
+    const spanWrapChk = el('input', {
+      className: 'bv-lever',
+      attrs: { type: 'checkbox', role: 'switch', checked: Boolean(cover.bgImageSpanWrap) },
+      on: { change: () => mutateCover(actions, (c) => ({ ...c, bgImageSpanWrap: spanWrapChk.checked })) },
+    });
+
+    const baseColorIn = el('input', {
+      attrs: { type: 'color', value: currentBd.baseColor },
+      style: { width: '100%', height: '30px', border: '1px solid var(--border-hairline)', background: 'transparent', borderRadius: '4px' },
+      on: {
+        change: () =>
+          mutateCover(actions, (c) => {
+            if (scope === 'back') return { ...c, backBackgroundColor: baseColorIn.value };
+            if (scope === 'spine') return { ...c, spineBackgroundColor: baseColorIn.value };
+            if (scope === 'front') return { ...c, backgroundColor: baseColorIn.value };
+            return {
+              ...c,
+              backgroundColor: baseColorIn.value,
+              backBackgroundColor: baseColorIn.value,
+              spineBackgroundColor: baseColorIn.value,
+            };
+          }),
+      },
+    });
+
+    const bgModeSel = el(
+      'select',
+      {
+        className: 'bv-input',
+        on: {
+          change: () =>
+            mutateCover(actions, (c) => {
+              const modeVal = bgModeSel.value as 'solid' | 'linear-gradient' | 'radial-gradient';
+              if (scope === 'back') return { ...c, backBgMode: modeVal };
+              if (scope === 'spine') return { ...c, spineBgMode: modeVal };
+              if (scope === 'front') return { ...c, bgMode: modeVal };
+              return { ...c, bgMode: modeVal, backBgMode: modeVal, spineBgMode: modeVal };
+            }),
+        },
+      },
+      el('option', { text: 'Solid Color', attrs: { value: 'solid', selected: currentBd.bgMode === 'solid' } }),
+      el('option', { text: 'Linear Gradient', attrs: { value: 'linear-gradient', selected: currentBd.bgMode === 'linear-gradient' } }),
+      el('option', { text: 'Radial Vignette', attrs: { value: 'radial-gradient', selected: currentBd.bgMode === 'radial-gradient' } }),
+    );
+
+    const gradEndIn = el('input', {
+      attrs: { type: 'color', value: currentBd.gradientEnd },
+      style: { width: '100%', height: '30px', border: '1px solid var(--border-hairline)', background: 'transparent', borderRadius: '4px' },
+      on: {
+        change: () =>
+          mutateCover(actions, (c) => {
+            if (scope === 'back') return { ...c, backBgGradientEnd: gradEndIn.value };
+            if (scope === 'spine') return { ...c, spineBgGradientEnd: gradEndIn.value };
+            if (scope === 'front') return { ...c, bgGradientEnd: gradEndIn.value };
+            return { ...c, bgGradientEnd: gradEndIn.value, backBgGradientEnd: gradEndIn.value, spineBgGradientEnd: gradEndIn.value };
+          }),
+      },
+    });
+
+    let angleLbl: HTMLElement | null = null;
+    const angleRange = el('input', {
+      attrs: { type: 'range', min: 0, max: 360, step: 5, value: cover.bgGradientAngle ?? 155 },
+      on: {
+        input: () => {
+          const val = Number(angleRange.value);
+          if (angleLbl) angleLbl.textContent = `Gradient Angle (${val}°)`;
+        },
+        change: () => mutateCover(actions, (c) => ({ ...c, bgGradientAngle: Number(angleRange.value) })),
+      },
+    });
+
+    const syncBackdropFiltersDom = (b: number, ct: number, sat: number, blur: number, op: number, vig: number) => {
+      const fStr = `brightness(${b}%) contrast(${ct}%) saturate(${sat}%) blur(${blur}px)`;
+      container.querySelectorAll<HTMLElement>('.bv-cover-bg-img').forEach((n) => {
+        n.style.filter = fStr;
+      });
+      container.querySelectorAll<HTMLElement>('.bv-cover-bg-dim').forEach((n) => {
+        n.style.opacity = String(op);
+      });
+      container.querySelectorAll<HTMLElement>('.bv-cover-bg-vignette').forEach((n) => {
+        n.style.opacity = String(vig / 100);
+      });
+    };
+
+    let dimLabelEl: HTMLElement | null = null;
+    let brightLabelEl: HTMLElement | null = null;
+    let contrastLabelEl: HTMLElement | null = null;
+    let satLabelEl: HTMLElement | null = null;
+    let vigLabelEl: HTMLElement | null = null;
+    let blurLabelEl: HTMLElement | null = null;
+
+    const getCurFx = () => ({
+      op: Number(overlayRange.value),
+      b: Number(brightIn.value),
+      ct: Number(contrastIn.value),
+      sat: Number(satIn.value),
+      vig: Number(vigIn.value),
+      bl: Number(blurIn.value),
+    });
+
+    const overlayRange = el('input', {
+      attrs: { type: 'range', min: 0, max: 0.85, step: 0.05, value: cover.imageOverlayOpacity },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (dimLabelEl) dimLabelEl.textContent = `Overlay Dim (${Math.round(fx.op * 100)}%)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, imageOverlayOpacity: fx.op }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, imageOverlayOpacity: Number(overlayRange.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+    const brightIn = el('input', {
+      attrs: { type: 'range', min: 50, max: 160, step: 5, value: cover.bgBrightnessPct ?? 100 },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (brightLabelEl) brightLabelEl.textContent = `Brightness (${fx.b}%)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, bgBrightnessPct: fx.b }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, bgBrightnessPct: Number(brightIn.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+    const contrastIn = el('input', {
+      attrs: { type: 'range', min: 60, max: 160, step: 5, value: cover.bgContrastPct ?? 100 },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (contrastLabelEl) contrastLabelEl.textContent = `Contrast (${fx.ct}%)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, bgContrastPct: fx.ct }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, bgContrastPct: Number(contrastIn.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+    const satIn = el('input', {
+      attrs: { type: 'range', min: 0, max: 200, step: 5, value: cover.bgSaturationPct ?? 100 },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (satLabelEl) satLabelEl.textContent = `Saturation (${fx.sat}%)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, bgSaturationPct: fx.sat }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, bgSaturationPct: Number(satIn.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+    const vigIn = el('input', {
+      attrs: { type: 'range', min: 0, max: 90, step: 5, value: cover.bgVignettePct ?? 0 },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (vigLabelEl) vigLabelEl.textContent = `Edge Vignette (${fx.vig}%)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, bgVignettePct: fx.vig }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, bgVignettePct: Number(vigIn.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+    const blurIn = el('input', {
+      attrs: { type: 'range', min: 0, max: 14, step: 1, value: cover.bgBlurPx ?? 0 },
+      on: {
+        pointerdown: () => recordSliderBaseline(cover),
+        input: () => {
+          const fx = getCurFx();
+          if (blurLabelEl) blurLabelEl.textContent = `Background Blur (${fx.bl}px)`;
+          syncBackdropFiltersDom(fx.b, fx.ct, fx.sat, fx.bl, fx.op, fx.vig);
+          mutateCover(actions, (c) => ({ ...c, bgBlurPx: fx.bl }), false, false);
+        },
+        change: () => {
+          mutateCover(actions, (c) => ({ ...c, bgBlurPx: Number(blurIn.value) }), true, false);
+          commitSliderBaseline();
+        },
+      },
+    });
+
+    leftBody.append(
+      el('span', { className: 'bv-panel-title', text: 'Backdrop & Photo FX' }),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Apply Backdrop To' }), scopeSel),
+      el('label', { className: 'bv-check-row' }, spanWrapChk, el('span', { text: 'Span Image Across Full Wrap' })),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Base Color' }), baseColorIn),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Style' }), bgModeSel),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Gradient Secondary Color' }), gradEndIn),
+      el('div', { className: 'bv-field' }, (angleLbl = el('label', { className: 'bv-label', text: `Gradient Angle (${cover.bgGradientAngle ?? 155}°)` })), angleRange),
+      el(
+        'div',
+        { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+        el('button', {
+          className: 'bv-mini-btn bv-btn-primary',
+          text: currentBd.imageDataUrl ? 'Replace Photo…' : 'Set Backdrop Photo…',
+          attrs: { type: 'button' },
+          on: { click: () => artFileInput.click() },
+        }),
+        ...(currentBd.imageDataUrl
+          ? [
+              el('button', {
+                className: 'bv-mini-btn',
+                text: 'Clear Photo',
+                attrs: { type: 'button' },
+                on: {
+                  click: () =>
+                    mutateCover(actions, (c) => {
+                      if (scope === 'back') return { ...c, backBackgroundImageDataUrl: '' };
+                      if (scope === 'spine') return { ...c, spineBackgroundImageDataUrl: '' };
+                      if (scope === 'front') return { ...c, backgroundImageDataUrl: '' };
+                      return { ...c, backgroundImageDataUrl: '', backBackgroundImageDataUrl: '', spineBackgroundImageDataUrl: '' };
+                    }),
+                },
+              }),
+            ]
+          : []),
+      ),
+      el('div', { className: 'bv-field' }, (dimLabelEl = el('label', { className: 'bv-label', text: `Overlay Dim (${Math.round(cover.imageOverlayOpacity * 100)}%)` })), overlayRange),
+      el('div', { className: 'bv-field' }, (brightLabelEl = el('label', { className: 'bv-label', text: `Brightness (${cover.bgBrightnessPct ?? 100}%)` })), brightIn),
+      el('div', { className: 'bv-field' }, (contrastLabelEl = el('label', { className: 'bv-label', text: `Contrast (${cover.bgContrastPct ?? 100}%)` })), contrastIn),
+      el('div', { className: 'bv-field' }, (satLabelEl = el('label', { className: 'bv-label', text: `Saturation (${cover.bgSaturationPct ?? 100}%)` })), satIn),
+      el('div', { className: 'bv-field' }, (vigLabelEl = el('label', { className: 'bv-label', text: `Edge Vignette (${cover.bgVignettePct ?? 0}%)` })), vigIn),
+      el('div', { className: 'bv-field' }, (blurLabelEl = el('label', { className: 'bv-label', text: `Background Blur (${cover.bgBlurPx ?? 0}px)` })), blurIn),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Grid Spacing' }), el('input', {
+        attrs: { type: 'range', min: 2, max: 10, step: 1, value: gridStepPct },
+        on: { change: (e) => mutateCover(actions, (c) => ({ ...c, gridSizePx: Number((e.target as HTMLInputElement).value) })) },
+      })),
+      artFileInput,
     );
   } else if (isDesktopProCover && activeToolTab === 'draw') {
     const strokeColIn = el('input', {
@@ -1088,26 +1694,17 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     });
     const blendSel = el(
       'select',
-      {
-        className: 'bv-input',
-        on: { change: () => { drawBlendMode = blendSel.value as CoverBlendMode; } },
-      },
-      ...COVER_BLEND_MODES.map((m) =>
-        el('option', { text: m.label, attrs: { value: m.id, selected: drawBlendMode === m.id } }),
-      ),
+      { className: 'bv-input', on: { change: () => { drawBlendMode = blendSel.value as CoverBlendMode; } } },
+      ...COVER_BLEND_MODES.map((m) => el('option', { text: m.label, attrs: { value: m.id, selected: drawBlendMode === m.id } })),
     );
     const closedChk = el('input', {
       className: 'bv-lever',
       attrs: { type: 'checkbox', role: 'switch', checked: drawClosedPath },
       on: { change: () => { drawClosedPath = closedChk.checked; } },
     });
-
     leftBody.append(
       el('span', { className: 'bv-panel-title', text: 'Vector Drawing & Brush' }),
-      el('p', {
-        className: 'bv-label',
-        text: 'Pick Freehand Brush to sketch directly on the cover, or Vector Pen to place anchor points.',
-      }),
+      el('p', { className: 'bv-label', text: 'Pick Freehand Brush to sketch on the cover, or Vector Pen to place points.' }),
       el(
         'div',
         { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
@@ -1137,26 +1734,12 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             },
           },
         }),
-        drawBrushMode !== 'off'
-          ? el('button', {
-              className: 'bv-mini-btn',
-              text: 'Exit Draw',
-              attrs: { type: 'button' },
-              on: {
-                click: () => {
-                  drawBrushMode = 'off';
-                  pendingPenPoints = [];
-                  renderCoverStudio(container, actions);
-                },
-              },
-            })
-          : null,
       ),
       ...(drawBrushMode === 'pen' && pendingPenPoints.length >= 2
         ? [
             el('button', {
               className: 'bv-btn bv-btn-primary',
-              text: `Commit Vector Path (${pendingPenPoints.length} pts)`,
+              text: `Commit Path (${pendingPenPoints.length} pts)`,
               attrs: { type: 'button' },
               on: {
                 click: () => {
@@ -1169,12 +1752,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                     blendMode: drawBlendMode,
                   });
                   pendingPenPoints = [];
-                  activeSelectionKind = 'path';
-                  activeLayerId = created.id;
-                  mutateCover(actions, (c) => ({
-                    ...c,
-                    pathLayers: [...(c.pathLayers ?? []), created],
-                  }));
+                  setSingleSelection(cover, 'path', created.id, false);
+                  mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
                 },
               },
             }),
@@ -1183,22 +1762,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Color' }), strokeColIn),
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${drawStrokeWidth}px)` }), strokeWIn),
       el('label', { className: 'bv-check-row' }, closedChk, el('span', { text: 'Close Path & Fill Interior' })),
-      el(
-        'div',
-        { className: 'bv-field' },
-        el('label', { className: 'bv-label', text: 'Fill Color' }),
-        el(
-          'div',
-          { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
-          fillColIn,
-          el('button', {
-            className: 'bv-mini-btn',
-            text: 'No Fill',
-            attrs: { type: 'button' },
-            on: { click: () => { drawFillColor = 'transparent'; } },
-          }),
-        ),
-      ),
+      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Color' }), fillColIn),
       el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer Blend Mode' }), blendSel),
     );
   } else if (isDesktopProCover && activeToolTab === 'variants') {
@@ -1206,179 +1770,89 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       className: 'bv-input',
       attrs: { type: 'text', placeholder: `Draft Concept ${variants.length + 1}` },
     });
-
     const openCompareModal = () => {
       if (variants.length < 1) {
-        actions.notify('Save at least 1 cover draft variant first to compare side-by-side.');
+        actions.notify('Save at least 1 cover draft variant first to compare.');
         return;
       }
       document.getElementById('qv-cover-compare-modal')?.remove();
       const allOptions = [
-        { id: '__current__', name: 'Current Working Cover', snap: createCoverVariantSnapshot(cover) },
+        { id: '__current__', name: 'Current Cover', snap: createCoverVariantSnapshot(cover) },
         ...variants.map((v) => ({ id: v.id, name: v.name, snap: v.snapshot })),
       ];
-      if (!compareLeftVariantId || !allOptions.some((o) => o.id === compareLeftVariantId)) {
-        compareLeftVariantId = allOptions[0].id;
-      }
-      if (!compareRightVariantId || !allOptions.some((o) => o.id === compareRightVariantId)) {
-        compareRightVariantId = allOptions[Math.min(1, allOptions.length - 1)].id;
-      }
-
+      if (!compareLeftVariantId) compareLeftVariantId = allOptions[0].id;
+      if (!compareRightVariantId) compareRightVariantId = allOptions[Math.min(1, allOptions.length - 1)].id;
       const previewHost = el('div', { className: 'qv-cover-compare-grid' });
       const closeCmp = () => cmpBackdrop.remove();
-
-      const renderMiniCoverCard = (titleLabel: string, snap: Omit<BookCoverConfig, 'variants' | 'comments'>, canPromote: boolean, onPromote?: () => void) => {
-        const card = el(
-          'div',
-          { className: 'qv-cover-compare-col' },
-          el('div', { className: 'qv-cover-compare-preview', style: { background: computeCoverBackgroundCss({ ...cover, ...snap }, snap.backgroundColor), color: snap.textColor } },
-            snap.backgroundImageDataUrl
-              ? el('img', {
-                  attrs: { src: snap.backgroundImageDataUrl, alt: titleLabel },
-                  style: { position: 'absolute', inset: '0', width: '100%', height: '100%', objectFit: 'cover', opacity: String(1 - (snap.imageOverlayOpacity ?? 0.45)) },
-                })
-              : null,
-            el('div', { className: 'qv-cover-compare-meta' },
-              el('span', { style: { fontSize: '10px', letterSpacing: '0.14em', textTransform: 'uppercase', color: snap.accentColor }, text: snap.editionLabel }),
-              el('strong', { style: { fontSize: '18px', lineHeight: '1.2' }, text: project.title }),
-              project.subtitle ? el('span', { style: { fontSize: '11px', opacity: '0.85' }, text: project.subtitle }) : null,
-              el('span', { style: { fontSize: '11px', marginTop: 'auto', letterSpacing: '0.1em' }, text: penName.toUpperCase() }),
-            ),
-          ),
-          el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-            el('div', {},
-              el('strong', { text: titleLabel, style: { fontSize: '12.5px' } }),
-              el('div', { className: 'bv-mono-tag', text: `Template: ${snap.template} (${(snap.shapeLayers?.length ?? 0) + (snap.textLayers?.length ?? 0) + (snap.graphicLayers?.length ?? 0) + (snap.pathLayers?.length ?? 0)} layers)` }),
-            ),
-            canPromote && onPromote
-              ? el('button', {
-                  className: 'bv-mini-btn bv-btn-primary',
-                  text: 'Promote Winner',
-                  attrs: { type: 'button' },
-                  on: {
-                    click: () => {
-                      onPromote();
-                      closeCmp();
-                    },
-                  },
-                })
-              : null,
-          ),
-        );
-        return card;
-      };
-
       const rebuildCompare = () => {
-        previewHost.textContent = '';
-        const leftItem = allOptions.find((o) => o.id === compareLeftVariantId) ?? allOptions[0];
-        const rightItem = allOptions.find((o) => o.id === compareRightVariantId) ?? allOptions[allOptions.length - 1];
-        previewHost.append(
-          renderMiniCoverCard(leftItem.name, leftItem.snap, leftItem.id !== '__current__', () => {
-            mutateCover(actions, (c) => ({ ...structuredClone(leftItem.snap), variants: c.variants, comments: c.comments }));
-            actions.notify(`Promoted “${leftItem.name}” to active cover`);
-          }),
-          renderMiniCoverCard(rightItem.name, rightItem.snap, rightItem.id !== '__current__', () => {
-            mutateCover(actions, (c) => ({ ...structuredClone(rightItem.snap), variants: c.variants, comments: c.comments }));
-            actions.notify(`Promoted “${rightItem.name}” to active cover`);
-          }),
-        );
+        clearNode(previewHost);
+        const lItem = allOptions.find((o) => o.id === compareLeftVariantId) ?? allOptions[0];
+        const rItem = allOptions.find((o) => o.id === compareRightVariantId) ?? allOptions[allOptions.length - 1];
+        for (const item of [lItem, rItem]) {
+          previewHost.appendChild(
+            el('div', { className: 'qv-cover-compare-col' },
+              el('div', { className: 'qv-cover-compare-preview', style: { background: computeCoverBackgroundCss({ ...cover, ...item.snap }, item.snap.backgroundColor), color: item.snap.textColor } },
+                el('div', { className: 'qv-cover-compare-meta' },
+                  el('span', { style: { fontSize: '10px', letterSpacing: '0.14em', textTransform: 'uppercase', color: item.snap.accentColor }, text: item.snap.editionLabel }),
+                  el('strong', { style: { fontSize: '18px' }, text: project.title }),
+                  el('span', { style: { fontSize: '11px', marginTop: 'auto' }, text: penName.toUpperCase() }),
+                ),
+              ),
+              el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                el('strong', { text: item.name, style: { fontSize: '12.5px' } }),
+                item.id !== '__current__'
+                  ? el('button', {
+                      className: 'bv-mini-btn bv-btn-primary',
+                      text: 'Promote',
+                      attrs: { type: 'button' },
+                      on: {
+                        click: () => {
+                          mutateCover(actions, (c) => ({ ...structuredClone(item.snap), variants: c.variants, comments: c.comments }));
+                          closeCmp();
+                        },
+                      },
+                    })
+                  : null,
+              ),
+            ),
+          );
+        }
       };
-
-      const leftSel = el(
-        'select',
-        { className: 'bv-input', on: { change: () => { compareLeftVariantId = leftSel.value; rebuildCompare(); } } },
-        ...allOptions.map((o) => el('option', { text: o.name, attrs: { value: o.id, selected: compareLeftVariantId === o.id } })),
-      );
-      const rightSel = el(
-        'select',
-        { className: 'bv-input', on: { change: () => { compareRightVariantId = rightSel.value; rebuildCompare(); } } },
-        ...allOptions.map((o) => el('option', { text: o.name, attrs: { value: o.id, selected: compareRightVariantId === o.id } })),
-      );
-
       const cmpModal = el(
         'div',
-        { className: 'bv-modal', style: { maxWidth: '820px' }, attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Compare Cover Design Variants' } },
-        el('div', { className: 'bv-panel-head' },
-          el('span', { className: 'bv-panel-title', text: 'Side-by-Side Cover Comparison' }),
-          el('button', { className: 'bv-mini-btn', text: 'Close', attrs: { type: 'button' }, on: { click: closeCmp } }),
-        ),
-        el('div', { className: 'bv-modal-body', style: { gap: '12px' } },
-          el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' } },
-            el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Left Concept' }), leftSel),
-            el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Right Concept' }), rightSel),
-          ),
-          previewHost,
-        ),
+        { className: 'bv-modal', style: { maxWidth: '820px' }, attrs: { role: 'dialog', 'aria-modal': 'true' } },
+        el('div', { className: 'bv-panel-head' }, el('span', { className: 'bv-panel-title', text: 'Compare Drafts' }), el('button', { className: 'bv-mini-btn', text: 'Close', attrs: { type: 'button' }, on: { click: closeCmp } })),
+        el('div', { className: 'bv-modal-body' }, previewHost),
       );
-      const cmpBackdrop = el(
-        'div',
-        { className: 'bv-modal-backdrop', id: 'qv-cover-compare-modal', on: { click: (e) => { if (e.target === cmpBackdrop) closeCmp(); } } },
-        cmpModal,
-      );
+      const cmpBackdrop = el('div', { className: 'bv-modal-backdrop', id: 'qv-cover-compare-modal', on: { click: (e) => { if (e.target === cmpBackdrop) closeCmp(); } } }, cmpModal);
       document.body.appendChild(cmpBackdrop);
       rebuildCompare();
     };
-
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Drafts & Side-by-Side Compare' }),
+      el('span', { className: 'bv-panel-title', text: 'Drafts & Compare' }),
       variantNameIn,
-      el(
-        'div',
-        { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+      el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         el('button', {
           className: 'bv-btn bv-btn-primary',
-          text: 'Save Current as Draft',
+          text: 'Save Draft',
           attrs: { type: 'button' },
           on: {
             click: () => {
               const name = variantNameIn.value.trim() || `Draft Concept ${variants.length + 1}`;
-              const variant = {
-                id: newId('cvar'),
-                name,
-                createdAt: new Date().toISOString(),
-                snapshot: createCoverVariantSnapshot(cover),
-              };
+              const variant = { id: newId('cvar'), name, createdAt: new Date().toISOString(), snapshot: createCoverVariantSnapshot(cover) };
               variantNameIn.value = '';
               mutateCover(actions, (c) => ({ ...c, variants: [...(c.variants ?? []), variant] }));
-              actions.notify(`Saved cover variant “${name}”`);
             },
           },
         }),
-        el('button', {
-          className: 'bv-btn',
-          text: 'Compare Side-by-Side',
-          attrs: { type: 'button' },
-          on: { click: openCompareModal },
-        }),
+        el('button', { className: 'bv-btn', text: 'Compare', attrs: { type: 'button' }, on: { click: openCompareModal } }),
       ),
       ...variants.map((v) =>
-        el(
-          'div',
-          { className: 'bv-list-card', style: { flexDirection: 'column', alignItems: 'stretch', gap: '6px' } },
-          el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            el('strong', { text: v.name, style: { fontSize: '12.5px' } }),
-            el('span', { className: 'bv-mono-tag', text: v.snapshot.template }),
-          ),
-          el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
-            el('button', {
-              className: 'bv-mini-btn bv-btn-primary',
-              text: 'Load',
-              attrs: { type: 'button' },
-              on: {
-                click: () => {
-                  mutateCover(actions, (c) => ({ ...structuredClone(v.snapshot), variants: c.variants, comments: c.comments }));
-                  actions.notify(`Loaded cover draft “${v.name}”`);
-                },
-              },
-            }),
-            el('button', {
-              className: 'bv-mini-btn',
-              text: 'Delete',
-              attrs: { type: 'button' },
-              on: {
-                click: () => mutateCover(actions, (c) => ({ ...c, variants: (c.variants ?? []).filter((x) => x.id !== v.id) })),
-              },
-            }),
+        el('div', { className: 'bv-list-card', style: { flexDirection: 'column', alignItems: 'stretch', gap: '6px' } },
+          el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, el('strong', { text: v.name }), el('span', { className: 'bv-mono-tag', text: v.snapshot.template })),
+          el('div', { style: { display: 'flex', gap: '6px' } },
+            el('button', { className: 'bv-mini-btn bv-btn-primary', text: 'Load', attrs: { type: 'button' }, on: { click: () => mutateCover(actions, (c) => ({ ...structuredClone(v.snapshot), variants: c.variants, comments: c.comments })) } }),
+            el('button', { className: 'bv-mini-btn', text: 'Delete', attrs: { type: 'button' }, on: { click: () => mutateCover(actions, (c) => ({ ...c, variants: (c.variants ?? []).filter((x) => x.id !== v.id) })) } }),
           ),
         ),
       ),
@@ -1403,43 +1877,9 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         },
       },
     });
-    const mergeCommentsInput = el('input', {
-      attrs: { type: 'file', accept: '.qvdesign' },
-      style: { display: 'none' },
-      on: {
-        change: async () => {
-          const f = mergeCommentsInput.files?.[0];
-          mergeCommentsInput.value = '';
-          if (!f) return;
-          try {
-            const bytes = new Uint8Array(await f.arrayBuffer());
-            const res = await importCoverDesignArchive(bytes, project, { mergeCommentsOnly: true, filenameHint: f.name });
-            actions.mutateProject(() => res.project);
-            actions.notify(res.summaryMessage);
-          } catch (err) {
-            actions.notify(err instanceof Error ? err.message : 'Unable to merge review comments.');
-          }
-        },
-      },
-    });
-    const pinAuthorIn = el('input', {
-      className: 'bv-input',
-      attrs: { type: 'text', value: project.activeAuthorLabel || penName || 'Reviewer', placeholder: 'Reviewer Name' },
-    });
-    const pinNoteIn = el('input', {
-      className: 'bv-input',
-      attrs: { type: 'text', placeholder: 'Note for the next pin (or add directly)…' },
-    });
-
     leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Cover Design Collaboration (.qvdesign)' }),
-      el('p', {
-        className: 'bv-label',
-        text: 'Export a standalone .qvdesign package to share editable layers with co-authors or cover designers, or drop review pins directly on the artwork.',
-      }),
-      el(
-        'div',
-        { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+      el('span', { className: 'bv-panel-title', text: 'Cover Design Exchange (.qvdesign)' }),
+      el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         el('button', {
           className: 'bv-btn bv-btn-primary',
           attrs: { type: 'button' },
@@ -1453,341 +1893,220 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                 mimeType: 'application/vnd.quillvibe.design',
                 binaryBytes: bytes,
               });
-              if (saved) actions.notify('Exported .qvdesign cover package');
+              if (saved) actions.notify('Exported .qvdesign package');
             },
           },
         }, icon('download', 13), 'Export .qvdesign'),
-        el('button', {
-          className: 'bv-btn',
-          text: 'Import .qvdesign…',
-          attrs: { type: 'button' },
-          on: { click: () => designImportInput.click() },
-        }),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Merge Pins Only…',
-          attrs: { type: 'button' },
-          on: { click: () => mergeCommentsInput.click() },
-        }),
+        el('button', { className: 'bv-btn', text: 'Import .qvdesign…', attrs: { type: 'button' }, on: { click: () => designImportInput.click() } }),
       ),
       designImportInput,
-      mergeCommentsInput,
-      el('hr', { style: { border: '0', borderTop: '1px solid var(--border-subtle)', margin: '8px 0' } }),
-      el('span', { className: 'bv-panel-title', text: `Canvas Review Pins (${comments.length})` }),
-      pinAuthorIn,
-      pinNoteIn,
-      el(
-        'div',
-        { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
-        el('button', {
-          className: `bv-mini-btn${commentPinMode ? ' is-active' : ''}`,
-          text: commentPinMode ? 'Click Cover to Drop Pin (Active)' : 'Click Cover to Drop Pin',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              commentPinMode = !commentPinMode;
-              drawBrushMode = 'off';
-              renderCoverStudio(container, actions);
-            },
+      el('button', {
+        className: `bv-mini-btn${commentPinMode ? ' is-active' : ''}`,
+        text: commentPinMode ? 'Click Cover to Drop Pin (Active)' : 'Drop Review Pin',
+        attrs: { type: 'button' },
+        on: {
+          click: () => {
+            commentPinMode = !commentPinMode;
+            drawBrushMode = 'off';
+            renderCoverStudio(container, actions);
           },
-        }),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Drop Center Pin',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const text = pinNoteIn.value.trim() || 'Review note on cover layout';
-              const author = pinAuthorIn.value.trim() || penName || 'Reviewer';
-              pinNoteIn.value = '';
-              mutateCover(actions, (c) => ({
-                ...c,
-                comments: [
-                  ...(c.comments ?? []),
-                  { id: newId('cpin'), face: activeTargetFace(), xPct: 50, yPct: 50, author, text, resolved: false, createdAt: new Date().toISOString() },
-                ],
-              }));
-            },
-          },
-        }),
-      ),
+        },
+      }),
       ...comments.map((cm, idx) =>
-        el(
-          'div',
-          { className: `bv-list-card${cm.resolved ? ' is-resolved' : ''}`, style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px', opacity: cm.resolved ? '0.65' : '1' } },
-          el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            el('strong', { text: `#${idx + 1}: ${cm.author} (${cm.face})`, style: { fontSize: '12px' } }),
-            el('span', { className: 'bv-mono-tag', text: cm.resolved ? 'Resolved' : 'Open' }),
-          ),
-          el('p', { className: 'bv-label', text: cm.text, style: { margin: '0', color: 'var(--text-primary)' } }),
-          el('div', { style: { display: 'flex', gap: '6px' } },
-            el('button', {
-              className: 'bv-mini-btn',
-              text: cm.resolved ? 'Reopen' : 'Resolve',
-              attrs: { type: 'button' },
-              on: { click: () => mutateCover(actions, (c) => ({ ...c, comments: (c.comments ?? []).map((x) => x.id === cm.id ? { ...x, resolved: !x.resolved } : x) })) },
-            }),
-            el('button', {
-              className: 'bv-mini-btn',
-              text: 'Remove',
-              attrs: { type: 'button' },
-              on: { click: () => mutateCover(actions, (c) => ({ ...c, comments: (c.comments ?? []).filter((x) => x.id !== cm.id) })) },
-            }),
-          ),
+        el('div', { className: 'bv-list-card', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
+          el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, el('strong', { text: `#${idx + 1} ${cm.author}` }), el('span', { className: 'bv-mono-tag', text: cm.resolved ? 'Resolved' : 'Open' })),
+          el('p', { className: 'bv-label', text: cm.text, style: { margin: '0' } }),
         ),
       ),
-    );
-  } else if (activeToolTab === 'background') {
-    const bgModeSel = el(
-      'select',
-      {
-        className: 'bv-input',
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              bgMode: bgModeSel.value as 'solid' | 'linear-gradient' | 'radial-gradient',
-            })),
-        },
-      },
-      el('option', { text: 'Solid Color', attrs: { value: 'solid', selected: (cover.bgMode ?? 'solid') === 'solid' } }),
-      el('option', { text: 'Linear Gradient', attrs: { value: 'linear-gradient', selected: cover.bgMode === 'linear-gradient' } }),
-      el('option', { text: 'Radial Vignette', attrs: { value: 'radial-gradient', selected: cover.bgMode === 'radial-gradient' } }),
-    );
-    const gradEndIn = el('input', {
-      attrs: { type: 'color', value: cover.bgGradientEnd || cover.accentColor },
-      style: { width: '100%', height: '30px', border: '1px solid var(--border-hairline)', background: 'transparent', borderRadius: '4px' },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, bgGradientEnd: gradEndIn.value })) },
-    });
-
-    let dimLabelEl: HTMLElement | null = null;
-    const overlayRange = el('input', {
-      attrs: { type: 'range', min: 0, max: 0.85, step: 0.05, value: cover.imageOverlayOpacity },
-      on: {
-        input: () => {
-          const val = Number(overlayRange.value);
-          if (dimLabelEl) dimLabelEl.textContent = `Overlay Dim (${Math.round(val * 100)}%)`;
-          container.querySelectorAll<HTMLElement>('.bv-cover-bg-dim').forEach((n) => {
-            n.style.opacity = String(val);
-          });
-          mutateCover(actions, (c) => ({ ...c, imageOverlayOpacity: val }), false, false);
-        },
-        change: () =>
-          mutateCover(actions, (c) => ({ ...c, imageOverlayOpacity: Number(overlayRange.value) }), true),
-      },
-    });
-
-    const brightIn = el('input', {
-      attrs: { type: 'range', min: 60, max: 140, step: 5, value: cover.bgBrightnessPct ?? 100 },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, bgBrightnessPct: Number(brightIn.value) })) },
-    });
-    const contrastIn = el('input', {
-      attrs: { type: 'range', min: 70, max: 140, step: 5, value: cover.bgContrastPct ?? 100 },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, bgContrastPct: Number(contrastIn.value) })) },
-    });
-    const blurIn = el('input', {
-      attrs: { type: 'range', min: 0, max: 12, step: 1, value: cover.bgBlurPx ?? 0 },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, bgBlurPx: Number(blurIn.value) })) },
-    });
-
-    leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Backdrop & Photo FX' }),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Style' }), bgModeSel),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Gradient Secondary Color' }), gradEndIn),
-      el('div', { className: 'bv-field' }, (dimLabelEl = el('label', { className: 'bv-label', text: `Overlay Dim (${Math.round(cover.imageOverlayOpacity * 100)}%)` })), overlayRange),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Photo Brightness (${cover.bgBrightnessPct ?? 100}%)` }), brightIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Photo Contrast (${cover.bgContrastPct ?? 100}%)` }), contrastIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Background Blur (${cover.bgBlurPx ?? 0}px)` }), blurIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Grid Spacing' }), el('input', {
-        attrs: { type: 'range', min: 2, max: 10, step: 1, value: gridStepPct },
-        on: { change: (e) => mutateCover(actions, (c) => ({ ...c, gridSizePx: Number((e.target as HTMLInputElement).value) })) },
-      })),
-    );
-  } else {
-    const spineTitleIn = el('input', {
-      className: 'bv-input',
-      attrs: { type: 'text', value: cover.spineTitle || '', placeholder: project.title },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, spineTitle: spineTitleIn.value })) },
-    });
-    const backHeadIn = el('input', {
-      className: 'bv-input',
-      attrs: { type: 'text', value: cover.backHeadline || '' },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, backHeadline: backHeadIn.value })) },
-    });
-    const blurbIn = el('textarea', {
-      className: 'bv-textarea',
-      attrs: { rows: 3, placeholder: 'Back cover synopsis blurb…' },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, backBlurb: blurbIn.value })) },
-    });
-    blurbIn.value = cover.backBlurb;
-    const bioIn = el('textarea', {
-      className: 'bv-textarea',
-      attrs: { rows: 2, placeholder: 'Author biography…' },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, authorBio: bioIn.value })) },
-    });
-    bioIn.value = cover.authorBio || '';
-    const frontFlapIn = el('textarea', {
-      className: 'bv-textarea',
-      attrs: { rows: 2 },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, frontFlapText: frontFlapIn.value })) },
-    });
-    frontFlapIn.value = cover.frontFlapText || '';
-    const backFlapIn = el('textarea', {
-      className: 'bv-textarea',
-      attrs: { rows: 2 },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, backFlapText: backFlapIn.value })) },
-    });
-    backFlapIn.value = cover.backFlapText || '';
-    const barcodeChk = el('input', {
-      className: 'bv-lever',
-      attrs: { type: 'checkbox', role: 'switch', checked: cover.showBarcodeBox !== false },
-      on: { change: () => mutateCover(actions, (c) => ({ ...c, showBarcodeBox: barcodeChk.checked })) },
-    });
-
-    leftBody.append(
-      el('span', { className: 'bv-panel-title', text: 'Back, Spine, Flaps & Exports' }),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Spine Title Override' }), spineTitleIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Back Headline' }), backHeadIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Back Blurb' }), blurbIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Author Bio' }), bioIn),
-      el('label', { className: 'bv-check-row' }, barcodeChk, el('span', { text: 'Include ISBN Barcode Box' })),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Front Jacket Flap' }), frontFlapIn),
-      el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Back Jacket Flap' }), backFlapIn),
-      el('button', {
-        className: 'bv-btn bv-btn-primary',
-        attrs: { type: 'button' },
-        on: { click: () => void actions.exportCoverPng() },
-      }, icon('download', 14), 'Export Front Cover PNG'),
-      el('button', {
-        className: 'bv-btn',
-        attrs: { type: 'button' },
-        on: { click: () => void actions.exportFullWrapPng() },
-      }, icon('download', 14), 'Export Full Print Wrap PNG'),
-      el('button', {
-        className: 'bv-btn',
-        attrs: { type: 'button' },
-        on: { click: () => void actions.exportEpub() },
-      }, icon('book', 14), 'Export EPUB 3 with Cover'),
     );
   }
 
   const leftDock = el('aside', { className: 'qv-studio-left' }, rail, leftBody);
 
-  // --- Center Interactive Artboard Stage ---
+  // --- Selection Helpers & Actions ---
   const fontCss = cover.customFontFamily
     ? resolveEffectiveFontCss(project.typography.fontFamily, cover.customFontFamily)
     : resolveEffectiveFontCss(project.typography.fontFamily, project.typography.customFontFamily);
 
   const stageWrap = el('div', { className: 'qv-studio-stage-wrap' });
   const stageScroll = el('div', { className: 'qv-studio-canvas-scroll' });
-  const guideV = el('div', { className: 'qv-smart-guide qv-smart-guide-v' });
-  const guideH = el('div', { className: 'qv-smart-guide qv-smart-guide-h' });
-  const badgeOverlay = el('div', {
-    className: 'qv-snap-badge-layer',
-    style: { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '11' },
-  });
 
-  const renderSmartGuidesAndBadges = (guides: SnapGuideLine[], badges: SpacingBadgeIndicator[]) => {
-    const vGuide = guides.find((g) => g.orientation === 'vertical');
-    const hGuide = guides.find((g) => g.orientation === 'horizontal');
-    guideV.style.display = vGuide ? 'block' : 'none';
-    if (vGuide) guideV.style.left = `${vGuide.positionPct}%`;
-    guideH.style.display = hGuide ? 'block' : 'none';
-    if (hGuide) guideH.style.top = `${hGuide.positionPct}%`;
-
-    clearNode(badgeOverlay);
-    for (const b of badges) {
-      const mid = (b.startPct + b.endPct) / 2;
-      const badge = el('span', {
-        className: 'qv-snap-badge',
-        text: `${b.gapPx}px`,
-        style:
-          b.orientation === 'horizontal'
-            ? { left: `${mid}%`, top: `${b.crossPct}%` }
-            : { left: `${b.crossPct}%`, top: `${mid}%` },
-      });
-      badgeOverlay.appendChild(badge);
+  const getAllZOrderedItems = () => {
+    const list: Array<{ key: string; kind: Exclude<SelectionKind, 'none'>; id: string; z: number; face: CoverFaceId }> = [];
+    for (const s of shapeLayers) list.push({ key: `shape:${s.id}`, kind: 'shape', id: s.id, z: s.zIndex ?? 20, face: s.face });
+    for (const g of graphicLayers) list.push({ key: `graphic:${g.id}`, kind: 'graphic', id: g.id, z: g.zIndex ?? 20, face: g.face });
+    for (const t of textLayers) list.push({ key: `text:${t.id}`, kind: 'text', id: t.id, z: t.zIndex ?? 20, face: t.face });
+    for (const p of pathLayers) list.push({ key: `path:${p.id}`, kind: 'path', id: p.id, z: p.zIndex ?? 20, face: p.face });
+    for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+      list.push({ key: `element:${k}`, kind: 'element', id: k, z: cover.elements[k].zIndex ?? 11, face: 'front' });
     }
+    const faceKeys: CoverFaceBlockKey[] = ['back-headline', 'back-blurb', 'author-bio', 'spine-title', 'front-flap', 'back-flap'];
+    for (const fk of faceKeys) {
+      const f = fk === 'spine-title' ? 'spine' : fk === 'front-flap' ? 'front-flap' : fk === 'back-flap' ? 'back-flap' : 'back';
+      list.push({ key: `face-block:${fk}`, kind: 'face-block', id: fk, z: cover.faceElements?.[fk]?.zIndex ?? 11, face: f });
+    }
+    if (cover.barcode) {
+      list.push({ key: 'barcode:main', kind: 'barcode', id: 'main', z: cover.barcode.zIndex ?? 15, face: cover.barcode.face });
+    }
+    return list;
   };
 
-  const getSelectedLayersList = () => {
-    const keys = Array.from(selectedLayerKeys);
-    if (keys.length === 0 && activeLayerId && activeSelectionKind !== 'none') {
-      keys.push(layerKeyOf(activeSelectionKind, activeLayerId));
-    }
-    return keys;
+  const bumpAnyZ = (keysToMove: string[], mode: 'forward' | 'backward' | 'front' | 'back') => {
+    if (keysToMove.length === 0) return;
+    const all = getAllZOrderedItems();
+    const maxZ = all.reduce((m, i) => Math.max(m, i.z), 20);
+    const minZ = all.reduce((m, i) => Math.min(m, i.z), 1);
+    const keySet = new Set(keysToMove);
+    const deltaFor = (curZ: number) =>
+      mode === 'front' ? maxZ + 1 : mode === 'back' ? Math.max(1, minZ - 1) : mode === 'forward' ? curZ + 1 : Math.max(0, curZ - 1);
+
+    mutateCover(actions, (c) => {
+      const nextElements = { ...c.elements };
+      for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+        if (keySet.has(`element:${k}`)) {
+          nextElements[k] = { ...nextElements[k], zIndex: deltaFor(nextElements[k].zIndex ?? 11) };
+        }
+      }
+      const nextFaces = { ...(c.faceElements ?? {}) };
+      for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+        if (keySet.has(`face-block:${fk}`) && nextFaces[fk]) {
+          nextFaces[fk] = { ...nextFaces[fk]!, zIndex: deltaFor(nextFaces[fk]!.zIndex ?? 11) };
+        }
+      }
+      return {
+        ...c,
+        elements: nextElements,
+        faceElements: nextFaces,
+        barcode: c.barcode && keySet.has('barcode:main') ? { ...c.barcode, zIndex: deltaFor(c.barcode.zIndex ?? 15) } : c.barcode,
+        shapeLayers: (c.shapeLayers ?? []).map((s) => (keySet.has(`shape:${s.id}`) ? { ...s, zIndex: deltaFor(s.zIndex ?? 20) } : s)),
+        graphicLayers: (c.graphicLayers ?? []).map((g) => (keySet.has(`graphic:${g.id}`) ? { ...g, zIndex: deltaFor(g.zIndex ?? 20) } : g)),
+        textLayers: (c.textLayers ?? []).map((t) => (keySet.has(`text:${t.id}`) ? { ...t, zIndex: deltaFor(t.zIndex ?? 20) } : t)),
+        pathLayers: (c.pathLayers ?? []).map((p) => (keySet.has(`path:${p.id}`) ? { ...p, zIndex: deltaFor(p.zIndex ?? 20) } : p)),
+      };
+    });
   };
 
   const applyAlignToSelected = (mode: AlignMode) => {
-    const face = activeTargetFace();
     const keys = new Set(getSelectedLayersList());
+    if (keys.size === 0) return;
     const boxes: WorldBox[] = [];
     for (const s of shapeLayers) {
-      if (s.face === face && keys.has(layerKeyOf('shape', s.id))) {
-        boxes.push({ id: layerKeyOf('shape', s.id), left: s.xPct - s.widthPct / 2, top: s.yPct - s.heightPct / 2, width: s.widthPct, height: s.heightPct });
-      }
+      if (keys.has(`shape:${s.id}`)) boxes.push({ id: `shape:${s.id}`, left: s.xPct - s.widthPct / 2, top: s.yPct - s.heightPct / 2, width: s.widthPct, height: s.heightPct });
     }
     for (const g of graphicLayers) {
-      if (g.face === face && keys.has(layerKeyOf('graphic', g.id))) {
-        boxes.push({ id: layerKeyOf('graphic', g.id), left: g.xPct - g.widthPct / 2, top: g.yPct - 10, width: g.widthPct, height: 20 });
+      if (keys.has(`graphic:${g.id}`)) boxes.push({ id: `graphic:${g.id}`, left: g.xPct - g.widthPct / 2, top: g.yPct - 10, width: g.widthPct, height: 20 });
+    }
+    for (const t of textLayers) {
+      if (keys.has(`text:${t.id}`)) {
+        const w = t.widthPct ?? 72;
+        boxes.push({ id: `text:${t.id}`, left: t.xPct - w / 2, top: t.yPct - 4, width: w, height: 8 });
       }
     }
-    for (const tl of textLayers) {
-      if (tl.face === face && keys.has(layerKeyOf('text', tl.id))) {
-        boxes.push({ id: layerKeyOf('text', tl.id), left: tl.xPct - 14, top: tl.yPct - 4, width: 28, height: 8 });
+    for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+      if (keys.has(`element:${k}`)) {
+        const pl = cover.elements[k];
+        const w = pl.widthPct ?? 76;
+        boxes.push({ id: `element:${k}`, left: pl.xPct - w / 2, top: pl.yPct - 4, width: w, height: 8 });
       }
+    }
+    for (const fk of Object.keys(cover.faceElements ?? {}) as CoverFaceBlockKey[]) {
+      if (keys.has(`face-block:${fk}`)) {
+        const pl = cover.faceElements![fk]!;
+        const w = pl.widthPct ?? 80;
+        boxes.push({ id: `face-block:${fk}`, left: pl.xPct - w / 2, top: pl.yPct - 5, width: w, height: 10 });
+      }
+    }
+    if (cover.barcode && keys.has('barcode:main')) {
+      const bc = cover.barcode;
+      boxes.push({ id: 'barcode:main', left: bc.xPct - bc.widthPct / 2, top: bc.yPct - bc.heightPct / 2, width: bc.widthPct, height: bc.heightPct });
     }
     if (boxes.length === 0) return;
+
     const aligned = alignBoxes(boxes, mode);
-    mutateCover(actions, (c) => ({
-      ...c,
-      shapeLayers: (c.shapeLayers ?? []).map((s) => {
-        const res = aligned.get(layerKeyOf('shape', s.id));
-        return res ? { ...s, xPct: Number((res.left + s.widthPct / 2).toFixed(2)), yPct: Number((res.top + s.heightPct / 2).toFixed(2)) } : s;
-      }),
-      graphicLayers: (c.graphicLayers ?? []).map((g) => {
-        const res = aligned.get(layerKeyOf('graphic', g.id));
-        return res ? { ...g, xPct: Number((res.left + g.widthPct / 2).toFixed(2)), yPct: Number((res.top + 10).toFixed(2)) } : g;
-      }),
-      textLayers: (c.textLayers ?? []).map((tl) => {
-        const res = aligned.get(layerKeyOf('text', tl.id));
-        return res ? { ...tl, xPct: Number((res.left + 14).toFixed(2)), yPct: Number((res.top + 4).toFixed(2)) } : tl;
-      }),
-    }));
+    mutateCover(actions, (c) => {
+      const nextElements = { ...c.elements };
+      for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+        const res = aligned.get(`element:${k}`);
+        if (res) {
+          const w = nextElements[k].widthPct ?? 76;
+          nextElements[k] = { ...nextElements[k], xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 4, 4, 96).toFixed(2)) };
+        }
+      }
+      const nextFaces = { ...(c.faceElements ?? {}) };
+      for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+        const res = aligned.get(`face-block:${fk}`);
+        if (res && nextFaces[fk]) {
+          const w = nextFaces[fk]!.widthPct ?? 80;
+          nextFaces[fk] = { ...nextFaces[fk]!, xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 5, 4, 96).toFixed(2)) };
+        }
+      }
+      let nextBarcode = c.barcode;
+      const bcRes = aligned.get('barcode:main');
+      if (bcRes && nextBarcode) {
+        nextBarcode = {
+          ...nextBarcode,
+          xPct: Number(clamp(bcRes.left + nextBarcode.widthPct / 2, 4, 96).toFixed(2)),
+          yPct: Number(clamp(bcRes.top + nextBarcode.heightPct / 2, 4, 96).toFixed(2)),
+        };
+      }
+      return {
+        ...c,
+        elements: nextElements,
+        faceElements: nextFaces,
+        barcode: nextBarcode,
+        shapeLayers: (c.shapeLayers ?? []).map((s) => {
+          const res = aligned.get(`shape:${s.id}`);
+          return res ? { ...s, xPct: Number(clamp(res.left + s.widthPct / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + s.heightPct / 2, 4, 96).toFixed(2)) } : s;
+        }),
+        graphicLayers: (c.graphicLayers ?? []).map((g) => {
+          const res = aligned.get(`graphic:${g.id}`);
+          return res ? { ...g, xPct: Number(clamp(res.left + g.widthPct / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 10, 4, 96).toFixed(2)) } : g;
+        }),
+        textLayers: (c.textLayers ?? []).map((t) => {
+          const res = aligned.get(`text:${t.id}`);
+          const w = t.widthPct ?? 72;
+          return res ? { ...t, xPct: Number(clamp(res.left + w / 2, 4, 96).toFixed(2)), yPct: Number(clamp(res.top + 4, 4, 96).toFixed(2)) } : t;
+        }),
+      };
+    });
   };
 
   const duplicateSelectedLayers = () => {
     const keys = new Set(getSelectedLayersList());
     const nextSel = new Set<string>();
+    let anyDuplicated = false;
     mutateCover(actions, (c) => {
       const addShapes: CoverShapeLayer[] = [];
       const addGraphics: CoverGraphicLayer[] = [];
       const addTexts: CoverTextLayer[] = [];
       for (const s of c.shapeLayers ?? []) {
-        if (keys.has(layerKeyOf('shape', s.id))) {
+        if (keys.has(`shape:${s.id}`)) {
           const nid = newId('dup');
-          addShapes.push({ ...s, id: nid, groupId: undefined, xPct: Math.min(94, s.xPct + 4), yPct: Math.min(94, s.yPct + 4) });
-          nextSel.add(layerKeyOf('shape', nid));
+          addShapes.push({ ...s, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, s.xPct + 4), yPct: Math.min(92, s.yPct + 4) });
+          nextSel.add(`shape:${nid}`);
           activeSelectionKind = 'shape';
           activeLayerId = nid;
+          anyDuplicated = true;
         }
       }
       for (const g of c.graphicLayers ?? []) {
-        if (keys.has(layerKeyOf('graphic', g.id))) {
+        if (keys.has(`graphic:${g.id}`)) {
           const nid = newId('dup');
-          addGraphics.push({ ...g, id: nid, groupId: undefined, xPct: Math.min(94, g.xPct + 4), yPct: Math.min(94, g.yPct + 4) });
-          nextSel.add(layerKeyOf('graphic', nid));
+          addGraphics.push({ ...g, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, g.xPct + 4), yPct: Math.min(92, g.yPct + 4) });
+          nextSel.add(`graphic:${nid}`);
           activeSelectionKind = 'graphic';
           activeLayerId = nid;
+          anyDuplicated = true;
         }
       }
       for (const t of c.textLayers ?? []) {
-        if (keys.has(layerKeyOf('text', t.id))) {
+        if (keys.has(`text:${t.id}`)) {
           const nid = newId('dup');
-          addTexts.push({ ...t, id: nid, groupId: undefined, xPct: Math.min(94, t.xPct + 4), yPct: Math.min(94, t.yPct + 4) });
-          nextSel.add(layerKeyOf('text', nid));
+          addTexts.push({ ...t, id: nid, groupId: undefined, templateSeeded: false, xPct: Math.min(92, t.xPct + 4), yPct: Math.min(92, t.yPct + 4) });
+          nextSel.add(`text:${nid}`);
           activeSelectionKind = 'text';
           activeLayerId = nid;
+          anyDuplicated = true;
         }
       }
       if (nextSel.size > 0) {
@@ -1801,51 +2120,102 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         textLayers: [...(c.textLayers ?? []), ...addTexts],
       };
     });
+    if (!anyDuplicated && activeSelectionKind !== 'none') {
+      actions.notify('Core book fields are unique; add extra Text Layers or duplicate shapes/graphics.');
+    }
   };
 
   const deleteSelectedLayers = () => {
     const keys = new Set(getSelectedLayersList());
-    const hasCustom = Array.from(keys).some((k) => !k.startsWith('element:'));
-    if (!hasCustom) return;
-    selectedLayerKeys.clear();
-    selectedLayerKeys.add('element:title');
-    activeSelectionKind = 'element';
-    activeElementKey = 'title';
-    activeLayerId = '';
+    if (keys.size === 0) return;
+    clearCoverSelection();
+    mutateCover(actions, (c) => {
+      const nextElements = { ...c.elements };
+      for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+        if (keys.has(`element:${k}`)) nextElements[k] = { ...nextElements[k], visible: false };
+      }
+      const nextFaces = { ...(c.faceElements ?? {}) };
+      for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+        if (keys.has(`face-block:${fk}`) && nextFaces[fk]) nextFaces[fk] = { ...nextFaces[fk]!, visible: false };
+      }
+      const hideBarcode = keys.has('barcode:main');
+      return {
+        ...c,
+        elements: nextElements,
+        faceElements: nextFaces,
+        showBarcodeBox: hideBarcode ? false : c.showBarcodeBox,
+        barcode: c.barcode && hideBarcode ? { ...c.barcode, visible: false } : c.barcode,
+        shapeLayers: (c.shapeLayers ?? []).filter((s) => !keys.has(`shape:${s.id}`)),
+        graphicLayers: (c.graphicLayers ?? []).filter((g) => !keys.has(`graphic:${g.id}`)),
+        textLayers: (c.textLayers ?? []).filter((t) => !keys.has(`text:${t.id}`)),
+        pathLayers: (c.pathLayers ?? []).filter((p) => !keys.has(`path:${p.id}`)),
+      };
+    });
+  };
+
+  const toggleLockOnSelected = () => {
+    const keys = new Set(getSelectedLayersList());
+    if (keys.size === 0) return;
+    mutateCover(actions, (c) => {
+      const nextElements = { ...c.elements };
+      for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+        if (keys.has(`element:${k}`)) nextElements[k] = { ...nextElements[k], locked: !nextElements[k].locked };
+      }
+      const nextFaces = { ...(c.faceElements ?? {}) };
+      for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+        if (keys.has(`face-block:${fk}`) && nextFaces[fk]) nextFaces[fk] = { ...nextFaces[fk]!, locked: !nextFaces[fk]!.locked };
+      }
+      return {
+        ...c,
+        elements: nextElements,
+        faceElements: nextFaces,
+        barcode: c.barcode && keys.has('barcode:main') ? { ...c.barcode, locked: !c.barcode.locked } : c.barcode,
+        shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(`shape:${s.id}`) ? { ...s, locked: !s.locked } : s)),
+        graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(`graphic:${g.id}`) ? { ...g, locked: !g.locked } : g)),
+        textLayers: (c.textLayers ?? []).map((t) => (keys.has(`text:${t.id}`) ? { ...t, locked: !t.locked } : t)),
+        pathLayers: (c.pathLayers ?? []).map((p) => (keys.has(`path:${p.id}`) ? { ...p, locked: !p.locked } : p)),
+      };
+    });
+  };
+
+  const flipSelected = (axis: 'h' | 'v') => {
+    const keys = new Set(getSelectedLayersList());
     mutateCover(actions, (c) => ({
       ...c,
-      shapeLayers: (c.shapeLayers ?? []).filter((s) => !keys.has(layerKeyOf('shape', s.id))),
-      graphicLayers: (c.graphicLayers ?? []).filter((g) => !keys.has(layerKeyOf('graphic', g.id))),
-      textLayers: (c.textLayers ?? []).filter((t) => !keys.has(layerKeyOf('text', t.id))),
+      graphicLayers: (c.graphicLayers ?? []).map((g) =>
+        keys.has(`graphic:${g.id}`) ? (axis === 'h' ? { ...g, flipX: !g.flipX } : { ...g, flipY: !g.flipY }) : g,
+      ),
+      shapeLayers: (c.shapeLayers ?? []).map((s) =>
+        keys.has(`shape:${s.id}`) ? (axis === 'h' ? { ...s, flipX: !s.flipX } : { ...s, flipY: !s.flipY }) : s,
+      ),
     }));
   };
 
   const groupSelectedLayers = (ungroup = false) => {
     const keys = new Set(getSelectedLayersList());
-    const customKeys = Array.from(keys).filter((k) => !k.startsWith('element:'));
+    const customKeys = Array.from(keys).filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:'));
     if (customKeys.length < (ungroup ? 1 : 2)) {
-      actions.notify(ungroup ? 'Select a grouped layer to ungroup.' : 'Shift+Click or marquee 2+ layers to group.');
+      actions.notify(ungroup ? 'Select a grouped layer to ungroup.' : 'Shift+Click or drag marquee over 2+ layers to group.');
       return;
     }
     const gid = ungroup ? undefined : newId('grp');
     mutateCover(actions, (c) => ({
       ...c,
-      shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(layerKeyOf('shape', s.id)) ? { ...s, groupId: gid } : s)),
-      graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(layerKeyOf('graphic', g.id)) ? { ...g, groupId: gid } : g)),
-      textLayers: (c.textLayers ?? []).map((t) => (keys.has(layerKeyOf('text', t.id)) ? { ...t, groupId: gid } : t)),
+      shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(`shape:${s.id}`) ? { ...s, groupId: gid } : s)),
+      graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(`graphic:${g.id}`) ? { ...g, groupId: gid } : g)),
+      textLayers: (c.textLayers ?? []).map((t) => (keys.has(`text:${t.id}`) ? { ...t, groupId: gid } : t)),
     }));
-    actions.notify(ungroup ? 'Ungrouped selected layers' : `Grouped ${customKeys.length} layers`);
   };
 
   const copySelectedLayers = () => {
     const keys = new Set(getSelectedLayersList());
     const copied: typeof studioClipboard = [];
-    for (const s of shapeLayers) if (keys.has(layerKeyOf('shape', s.id))) copied.push({ kind: 'shape', layer: structuredClone(s) });
-    for (const g of graphicLayers) if (keys.has(layerKeyOf('graphic', g.id))) copied.push({ kind: 'graphic', layer: structuredClone(g) });
-    for (const t of textLayers) if (keys.has(layerKeyOf('text', t.id))) copied.push({ kind: 'text', layer: structuredClone(t) });
+    for (const s of shapeLayers) if (keys.has(`shape:${s.id}`)) copied.push({ kind: 'shape', layer: structuredClone(s) });
+    for (const g of graphicLayers) if (keys.has(`graphic:${g.id}`)) copied.push({ kind: 'graphic', layer: structuredClone(g) });
+    for (const t of textLayers) if (keys.has(`text:${t.id}`)) copied.push({ kind: 'text', layer: structuredClone(t) });
     if (copied.length > 0) {
       studioClipboard = copied;
-      actions.notify(`Copied ${copied.length} cover layer${copied.length > 1 ? 's' : ''}`);
+      actions.notify(`Copied ${copied.length} layer${copied.length > 1 ? 's' : ''}`);
     }
   };
 
@@ -1860,18 +2230,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       for (const item of studioClipboard) {
         const nid = newId('pst');
         if (item.kind === 'shape') {
-          addShapes.push({ ...structuredClone(item.layer), id: nid, face, xPct: Math.min(94, item.layer.xPct + 4), yPct: Math.min(94, item.layer.yPct + 4) });
-          nextSel.add(layerKeyOf('shape', nid));
+          addShapes.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          nextSel.add(`shape:${nid}`);
           activeSelectionKind = 'shape';
           activeLayerId = nid;
         } else if (item.kind === 'graphic') {
-          addGraphics.push({ ...structuredClone(item.layer), id: nid, face, xPct: Math.min(94, item.layer.xPct + 4), yPct: Math.min(94, item.layer.yPct + 4) });
-          nextSel.add(layerKeyOf('graphic', nid));
+          addGraphics.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          nextSel.add(`graphic:${nid}`);
           activeSelectionKind = 'graphic';
           activeLayerId = nid;
         } else {
-          addTexts.push({ ...structuredClone(item.layer), id: nid, face, xPct: Math.min(94, item.layer.xPct + 4), yPct: Math.min(94, item.layer.yPct + 4) });
-          nextSel.add(layerKeyOf('text', nid));
+          addTexts.push({ ...structuredClone(item.layer), id: nid, face, templateSeeded: false, xPct: Math.min(92, item.layer.xPct + 4), yPct: Math.min(92, item.layer.yPct + 4) });
+          nextSel.add(`text:${nid}`);
           activeSelectionKind = 'text';
           activeLayerId = nid;
         }
@@ -1889,23 +2259,114 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
   const nudgeSelectedLayers = (dxPct: number, dyPct: number) => {
     const keys = new Set(getSelectedLayersList());
+    if (keys.size === 0) return;
     mutateCover(actions, (c) => {
-      const clampX = (v: number) => Number(Math.max(4, Math.min(96, v + dxPct)).toFixed(2));
-      const clampY = (v: number) => Number(Math.max(4, Math.min(96, v + dyPct)).toFixed(2));
+      const cx = (v: number) => Number(clamp(v + dxPct, 2, 98).toFixed(2));
+      const cy = (v: number) => Number(clamp(v + dyPct, 2, 98).toFixed(2));
       const nextElements = { ...c.elements };
-      for (const key of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
-        if (keys.has(layerKeyOf('element', key))) {
-          nextElements[key] = { ...nextElements[key], xPct: clampX(nextElements[key].xPct), yPct: clampY(nextElements[key].yPct) };
-        }
+      for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+        if (keys.has(`element:${k}`)) nextElements[k] = { ...nextElements[k], xPct: cx(nextElements[k].xPct), yPct: cy(nextElements[k].yPct) };
+      }
+      const nextFaces = { ...(c.faceElements ?? {}) };
+      for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+        if (keys.has(`face-block:${fk}`) && nextFaces[fk]) nextFaces[fk] = { ...nextFaces[fk]!, xPct: cx(nextFaces[fk]!.xPct), yPct: cy(nextFaces[fk]!.yPct) };
       }
       return {
         ...c,
         elements: nextElements,
-        shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(layerKeyOf('shape', s.id)) ? { ...s, xPct: clampX(s.xPct), yPct: clampY(s.yPct) } : s)),
-        graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(layerKeyOf('graphic', g.id)) ? { ...g, xPct: clampX(g.xPct), yPct: clampY(g.yPct) } : g)),
-        textLayers: (c.textLayers ?? []).map((t) => (keys.has(layerKeyOf('text', t.id)) ? { ...t, xPct: clampX(t.xPct), yPct: clampY(t.yPct) } : t)),
+        faceElements: nextFaces,
+        barcode: c.barcode && keys.has('barcode:main') ? { ...c.barcode, xPct: cx(c.barcode.xPct), yPct: cy(c.barcode.yPct) } : c.barcode,
+        shapeLayers: (c.shapeLayers ?? []).map((s) => (keys.has(`shape:${s.id}`) ? { ...s, xPct: cx(s.xPct), yPct: cy(s.yPct) } : s)),
+        graphicLayers: (c.graphicLayers ?? []).map((g) => (keys.has(`graphic:${g.id}`) ? { ...g, xPct: cx(g.xPct), yPct: cy(g.yPct) } : g)),
+        textLayers: (c.textLayers ?? []).map((t) => (keys.has(`text:${t.id}`) ? { ...t, xPct: cx(t.xPct), yPct: cy(t.yPct) } : t)),
       };
     });
+  };
+
+  const buildUniversalSelectionMenu = (kind: SelectionKind, idOrKey: string): ContextMenuGroup[] => {
+    const itemKey = keyForSelection(kind, idOrKey);
+    if (!selectedLayerKeys.has(itemKey)) {
+      setSingleSelection(cover, kind, idOrKey, false);
+    }
+    const targets = getSelectedLayersList();
+    return [
+      {
+        heading: 'Selection Tools',
+        items: [
+          ...(kind === 'shape' || kind === 'graphic' || kind === 'text'
+            ? [{ label: 'Duplicate (Ctrl+D)', icon: 'copy-layer' as IconName, onSelect: duplicateSelectedLayers }]
+            : []),
+          { label: 'Bring to Front', icon: 'bring-to-front', onSelect: () => bumpAnyZ(targets, 'front') },
+          { label: 'Bring Forward (])', icon: 'bring-front', onSelect: () => bumpAnyZ(targets, 'forward') },
+          { label: 'Send Backward ([)', icon: 'send-back', onSelect: () => bumpAnyZ(targets, 'backward') },
+          { label: 'Send to Back', icon: 'send-to-back', onSelect: () => bumpAnyZ(targets, 'back') },
+          { label: 'Align Left', icon: 'align-left', onSelect: () => applyAlignToSelected('left') },
+          { label: 'Center Horizontally', icon: 'align-center', onSelect: () => applyAlignToSelected('center-x') },
+          { label: 'Align Right', icon: 'align-right', onSelect: () => applyAlignToSelected('right') },
+          { label: 'Middle Vertically', icon: 'align-middle', onSelect: () => applyAlignToSelected('middle-y') },
+          ...(kind === 'graphic' || kind === 'shape'
+            ? [
+                { label: 'Flip Horizontal', icon: 'flip-h' as IconName, onSelect: () => flipSelected('h') },
+                { label: 'Flip Vertical', icon: 'flip-v' as IconName, onSelect: () => flipSelected('v') },
+              ]
+            : []),
+          { label: 'Toggle Lock', icon: 'lock', onSelect: toggleLockOnSelected },
+        ],
+      },
+      {
+        items: [
+          {
+            label: kind === 'element' || kind === 'face-block' || kind === 'barcode' ? 'Hide Element' : 'Delete Layer',
+            icon: 'trash',
+            danger: true,
+            onSelect: deleteSelectedLayers,
+          },
+        ],
+      },
+    ];
+  };
+
+  // --- Shared Face Backdrop DOM Renderer (Applies Colors/Gradients/PhotoFX to ALL faces!) ---
+  const appendFaceBackdropLayers = (faceEl: HTMLElement, face: CoverFaceId) => {
+    const bd = resolveFaceBackdrop(cover, face);
+    faceEl.style.background = computeCoverBackgroundCss(cover, bd.baseColor, face);
+    if (!cover.bgImageSpanWrap && bd.imageDataUrl) {
+      faceEl.appendChild(
+        el('img', {
+          className: 'bv-cover-bg-img',
+          attrs: { src: bd.imageDataUrl, alt: `${face} cover artwork`, draggable: 'false' },
+          style: {
+            position: 'absolute',
+            inset: '0',
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            pointerEvents: 'none',
+            filter: `brightness(${bd.brightnessPct}%) contrast(${bd.contrastPct}%) saturate(${bd.saturationPct}%) blur(${bd.blurPx}px)`,
+          },
+        }),
+      );
+      faceEl.appendChild(
+        el('div', {
+          className: 'bv-cover-bg-dim',
+          style: { position: 'absolute', inset: '0', background: bd.baseColor, opacity: String(bd.overlayOpacity), pointerEvents: 'none' },
+        }),
+      );
+    }
+    if (bd.vignettePct > 0) {
+      faceEl.appendChild(
+        el('div', {
+          className: 'bv-cover-bg-vignette',
+          style: {
+            position: 'absolute',
+            inset: '0',
+            pointerEvents: 'none',
+            background: 'radial-gradient(circle at 50% 50%, transparent 45%, #000000 100%)',
+            opacity: String(clamp(bd.vignettePct / 100, 0, 0.9)),
+          },
+        }),
+      );
+    }
   };
 
   const startInlineTextEdit = (
@@ -1913,6 +2374,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     initialText: string,
     xPct: number,
     yPct: number,
+    widthPct: number,
     fontSize: number,
     fontFamily: string,
     color: string,
@@ -1931,7 +2393,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         fontFamily,
         color,
         textAlign: align,
-        width: '76%',
+        width: `${clamp(widthPct, 28, 92)}%`,
       },
     });
     editor.value = initialText;
@@ -1946,9 +2408,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     editor.addEventListener('pointerdown', (e) => e.stopPropagation());
     editor.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Escape') {
-        finish(false);
-      } else if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Escape') finish(false);
+      else if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         finish(true);
       }
@@ -1961,138 +2422,146 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     });
   };
 
+  const wrapRef: { el?: HTMLElement } = {};
+
   const renderFaceLayers = (faceEl: HTMLElement, face: CoverFaceId) => {
+    // Support dropping both OS files AND Studio rail assets directly at cursor position
     faceEl.addEventListener('dragover', (e) => {
-      if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+      if (activeAssetDrag || e.dataTransfer?.types.includes('Files') || e.dataTransfer?.types.includes('application/x-quillvibe-asset')) {
+        e.preventDefault();
+        faceEl.classList.add('is-asset-drop-target');
+      }
+    });
+    faceEl.addEventListener('dragleave', () => {
+      faceEl.classList.remove('is-asset-drop-target');
     });
     faceEl.addEventListener('drop', async (e) => {
+      faceEl.classList.remove('is-asset-drop-target');
+      const rect = faceEl.getBoundingClientRect();
+      const xPct = rect.width > 0 ? clamp(((e.clientX - rect.left) / rect.width) * 100, 8, 92) : 50;
+      const yPct = rect.height > 0 ? clamp(((e.clientY - rect.top) / rect.height) * 100, 8, 92) : 50;
       const file = e.dataTransfer?.files?.[0];
-      if (!file) return;
-      e.preventDefault();
-      await addDroppedGraphicToFace(face, file);
+      if (file) {
+        e.preventDefault();
+        await addDroppedGraphicToFace(face, file, xPct, yPct);
+        return;
+      }
+      let payload = activeAssetDrag;
+      if (!payload) {
+        try {
+          const raw = e.dataTransfer?.getData('application/x-quillvibe-asset');
+          if (raw) payload = JSON.parse(raw) as StudioDragPayload;
+        } catch {
+          payload = null;
+        }
+      }
+      if (payload) {
+        e.preventDefault();
+        activeAssetDrag = null;
+        placeStudioPayloadAt(face, payload, xPct, yPct);
+      }
     });
 
     if (showGridOverlay) {
       faceEl.appendChild(
-        el('div', {
-          className: 'qv-cover-grid-overlay',
-          style: {
-            backgroundSize: `${gridStepPct}% ${gridStepPct}%`,
-          },
-        }),
+        el('div', { className: 'qv-cover-grid-overlay', style: { backgroundSize: `${gridStepPct}% ${gridStepPct}%` } }),
       );
     }
-
     if (showBleedGuides) {
-      faceEl.appendChild(
-        el('div', {
-          className: 'qv-cover-bleed-guide',
-          attrs: { 'aria-hidden': 'true' },
-        }),
-      );
+      faceEl.appendChild(el('div', { className: 'qv-cover-bleed-guide', attrs: { 'aria-hidden': 'true' } }));
     }
 
-    const getSiblingBoxesForFace = (excludeKey: string): WorldBox[] => {
-      const boxes: WorldBox[] = [];
-      for (const s of shapeLayers) {
-        if (s.face !== face || s.visible === false) continue;
-        const k = layerKeyOf('shape', s.id);
-        if (k === excludeKey) continue;
-        boxes.push({ id: k, left: s.xPct - s.widthPct / 2, top: s.yPct - s.heightPct / 2, width: s.widthPct, height: s.heightPct });
-      }
-      for (const g of graphicLayers) {
-        if (g.face !== face || g.visible === false) continue;
-        const k = layerKeyOf('graphic', g.id);
-        if (k === excludeKey) continue;
-        boxes.push({ id: k, left: g.xPct - g.widthPct / 2, top: g.yPct - 10, width: g.widthPct, height: 20 });
-      }
-      for (const tl of textLayers) {
-        if (tl.face !== face || tl.visible === false) continue;
-        const k = layerKeyOf('text', tl.id);
-        if (k === excludeKey) continue;
-        boxes.push({ id: k, left: tl.xPct - 14, top: tl.yPct - 4, width: 28, height: 8 });
-      }
-      return boxes;
-    };
-
-    const bindMagneticDrag = (
+    // Zero-jump delta drag with Canva board border limits & zero flashing lines
+    const bindCanvaBoardDrag = (
       node: HTMLElement,
-      layerKey: string,
-      boxW: number,
-      boxH: number,
+      itemKey: string,
       isLocked: boolean | undefined,
       getRot: () => number,
       getFlip: () => [boolean, boolean],
       onSelect: (additive: boolean) => void,
       onCommit: (xPct: number, yPct: number) => void,
     ) => {
-      let dragging = false;
-      let startX = 0;
-      let startY = 0;
-      let lastX = 50;
-      let lastY = 50;
+      node.ondragstart = (ev) => ev.preventDefault();
       node.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
+        e.preventDefault();
         e.stopPropagation();
         const additive = e.shiftKey;
-        onSelect(additive);
+        const alreadyInMulti = selectedLayerKeys.has(itemKey) && selectedLayerKeys.size > 1;
+        if (!alreadyInMulti) {
+          onSelect(additive);
+        } else if (additive) {
+          onSelect(true);
+        }
+
         if (isLocked) {
           actions.notify('Layer is locked. Unlock it in Layers or right-click menu.');
           return;
         }
-        dragging = true;
-        startX = e.clientX;
-        startY = e.clientY;
-        lastX = parseFloat(node.style.left) || 50;
-        lastY = parseFloat(node.style.top) || 50;
+
+        const faceRect = faceEl.getBoundingClientRect();
+        const itemRect = node.getBoundingClientRect();
+        const startClientX = e.clientX;
+        const startClientY = e.clientY;
+        const initX = parseFloat(node.style.left) || 50;
+        const initY = parseFloat(node.style.top) || 50;
+        const halfWPct = faceRect.width > 0 ? clamp(((itemRect.width / faceRect.width) * 100) / 2, 1, 49) : 8;
+        const halfHPct = faceRect.height > 0 ? clamp(((itemRect.height / faceRect.height) * 100) / 2, 1, 49) : 4;
+        const minX = halfWPct;
+        const maxX = 100 - halfWPct;
+        const minY = halfHPct;
+        const maxY = 100 - halfHPct;
+
+        let lastX = initX;
+        let lastY = initY;
+        let moved = false;
+
         try {
           node.setPointerCapture(e.pointerId);
         } catch {
           // Ignore
         }
-      });
-      node.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        const rect = faceEl.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        const rawCenterX = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
-        const rawCenterY = Math.max(4, Math.min(96, ((e.clientY - rect.top) / rect.height) * 100));
-        const coord = new CoordinateSystem({
-          artboardWidth: rect.width / studioZoom,
-          artboardHeight: rect.height / studioZoom,
-          zoom: studioZoom,
-        });
-        const snapRes = computeStudioSmartSnap(
-          {
-            id: layerKey,
-            left: rawCenterX - boxW / 2,
-            top: rawCenterY - boxH / 2,
-            width: boxW,
-            height: boxH,
-          },
-          getSiblingBoxesForFace(layerKey),
-          coord,
-          { disabled: e.ctrlKey || e.metaKey || !snapGridEnabled },
-        );
-        lastX = Math.max(4, Math.min(96, snapRes.snappedLeftPct + boxW / 2));
-        lastY = Math.max(4, Math.min(96, snapRes.snappedTopPct + boxH / 2));
-        const [fx, fy] = getFlip();
-        applyDragToStyle(node, lastX, lastY, getRot(), fx, fy);
-        renderSmartGuidesAndBadges(snapRes.guides, snapRes.spacingBadges);
-      });
-      node.addEventListener('pointerup', (e) => {
-        if (!dragging) return;
-        dragging = false;
-        renderSmartGuidesAndBadges([], []);
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) < 2) {
-          renderCoverStudio(container, actions);
-          return;
-        }
-        onCommit(lastX, lastY);
-      });
-      node.addEventListener('pointercancel', () => {
-        dragging = false;
-        renderSmartGuidesAndBadges([], []);
+        wrapRef.el?.classList.add('is-cover-dragging');
+
+        const onMove = (mv: PointerEvent) => {
+          const curFaceRect = faceEl.getBoundingClientRect();
+          if (curFaceRect.width <= 0 || curFaceRect.height <= 0) return;
+          if (!moved && Math.hypot(mv.clientX - startClientX, mv.clientY - startClientY) < 2) return;
+          moved = true;
+          const dxPct = ((mv.clientX - startClientX) / curFaceRect.width) * 100;
+          const dyPct = ((mv.clientY - startClientY) / curFaceRect.height) * 100;
+          let candX = initX + dxPct;
+          let candY = initY + dyPct;
+          if (snapGridEnabled && !mv.ctrlKey && !mv.metaKey) {
+            // Subtle center magnetic snap + grid without drawing temporary dashed lines
+            if (Math.abs(candX - 50) <= 1.4) candX = 50;
+            else candX = snapValueToGrid(candX, 0.5, true);
+            if (Math.abs(candY - 50) <= 1.4) candY = 50;
+            else candY = snapValueToGrid(candY, 0.5, true);
+          }
+          lastX = Number(clamp(candX, minX, maxX).toFixed(2));
+          lastY = Number(clamp(candY, minY, maxY).toFixed(2));
+          const [fx, fy] = getFlip();
+          applyDragToStyle(node, lastX, lastY, getRot(), fx, fy);
+        };
+
+        const cleanup = (ev?: PointerEvent) => {
+          wrapRef.el?.classList.remove('is-cover-dragging');
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          if (!moved || (ev && Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < 2)) {
+            renderCoverStudio(container, actions);
+            return;
+          }
+          onCommit(lastX, lastY);
+        };
+        const onUp = (up: PointerEvent) => cleanup(up);
+        const onCancel = () => cleanup();
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
       });
     };
 
@@ -2102,20 +2571,24 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         initialW?: number;
         initialH?: number;
         initialRot?: number;
-        onResize?: (wPct: number, hPct: number) => void;
+        textWidthResize?: boolean;
+        onResize?: (wPct: number, hPct: number, dir: string) => void;
         onRotate?: (deg: number, commit: boolean) => void;
       },
     ) => {
       const box = el('div', { className: 'qv-cover-sel-box' });
       const dirs = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
       for (const dir of dirs) {
+        const isEdgeSide = dir === 'e' || dir === 'w';
+        const showThisHandle = !opts?.textWidthResize || isEdgeSide || dir.length === 2;
+        if (!showThisHandle) continue;
         box.appendChild(
           el('span', {
             className: `qv-cover-handle is-${dir}`,
-            attrs: { title: opts?.onResize ? 'Drag to resize (Shift: free stretch, Alt: from center)' : '' },
             on: opts?.onResize
               ? {
                   pointerdown: (e) => {
+                    e.preventDefault();
                     e.stopPropagation();
                     const startX = e.clientX;
                     const startY = e.clientY;
@@ -2131,14 +2604,12 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                       const dyPct = (((mv.clientY - startY) / faceRect.height) * 100) * symMul;
                       const signX = dir.includes('w') ? -1 : dir === 'n' || dir === 's' ? 0 : 1;
                       const signY = dir.includes('n') ? -1 : dir === 'e' || dir === 'w' ? 0 : 1;
-                      let nw = Math.max(4, Math.min(100, bw + dxPct * signX));
-                      let nh = Math.max(2, Math.min(100, bh + dyPct * signY));
-                      // Keep proportional scale on corner drag unless Shift is held
-                      if (!mv.shiftKey && signX !== 0 && signY !== 0 && bh > 0) {
-                        const scale = nw / Math.max(1, bw);
-                        nh = Math.max(2, Math.min(100, bh * scale));
+                      const nw = clamp(bw + dxPct * signX, 6, 98);
+                      let nh = clamp(bh + dyPct * signY, 2, 98);
+                      if (!mv.shiftKey && signX !== 0 && signY !== 0 && bh > 0 && !opts.textWidthResize) {
+                        nh = clamp(bh * (nw / Math.max(1, bw)), 2, 98);
                       }
-                      opts.onResize?.(Number(nw.toFixed(1)), Number(nh.toFixed(1)));
+                      opts.onResize?.(Number(nw.toFixed(1)), Number(nh.toFixed(1)), dir);
                     };
                     const onUp = () => {
                       window.removeEventListener('pointermove', onMove);
@@ -2157,9 +2628,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         const stem = el('span', { className: 'qv-cover-rot-stem' });
         const knob = el('span', {
           className: 'qv-cover-handle-rot',
-          attrs: { title: 'Drag to rotate (Shift snaps to 15°)' },
+          tooltip: { title: 'Rotate Layer', short: 'Drag to rotate (Shift snaps to 15°).' },
           on: {
             pointerdown: (e) => {
+              e.preventDefault();
               e.stopPropagation();
               const nodeRect = node.getBoundingClientRect();
               const cx = nodeRect.left + nodeRect.width / 2;
@@ -2173,8 +2645,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
               target.setPointerCapture?.(e.pointerId);
               const onMove = (mv: PointerEvent) => {
                 const curAng = Math.atan2(mv.clientY - cy, mv.clientX - cx);
-                let delta = ((curAng - startAng) * 180) / Math.PI;
-                let deg = startDeg + delta;
+                let deg = startDeg + ((curAng - startAng) * 180) / Math.PI;
                 if (mv.shiftKey) deg = Math.round(deg / 15) * 15;
                 lastDeg = Math.round(((deg + 180) % 360 + 360) % 360 - 180);
                 tip.textContent = `${lastDeg}°`;
@@ -2206,10 +2677,28 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       const fill = !s.fillColor || s.fillColor === 'transparent' ? 'none' : s.fillColor;
       const stroke = s.strokeWidth > 0 && s.strokeColor ? s.strokeColor : 'none';
       const sw = String(Math.max(0, s.strokeWidth));
+      const dashArr = s.strokeDash === 'dashed' ? '6 4' : s.strokeDash === 'dotted' ? '2 3' : '';
+
+      if (s.shape === 'arch') {
+        const path = svgEl('path', {
+          d: 'M 4,96 L 4,44 A 46,40 0 0 1 96,44 L 96,96 Z',
+          fill,
+          stroke,
+          'stroke-width': sw,
+          'vector-effect': 'non-scaling-stroke',
+          ...(dashArr ? { 'stroke-dasharray': dashArr } : {}),
+        });
+        svg.appendChild(path);
+        return svg;
+      }
+
       let points = '50,4 96,96 4,96';
-      if (s.shape === 'arrow') {
-        points = '4,30 62,30 62,10 96,50 62,90 62,70 4,70';
-      } else if (s.shape === 'star') {
+      if (s.shape === 'arrow') points = '4,30 62,30 62,10 96,50 62,90 62,70 4,70';
+      else if (s.shape === 'diamond') points = '50,4 96,50 50,96 4,50';
+      else if (s.shape === 'octagon') points = '30,4 70,4 96,30 96,70 70,96 30,96 4,70 4,30';
+      else if (s.shape === 'plaque') points = '14,4 86,4 96,14 96,86 86,96 14,96 4,86 4,14';
+      else if (s.shape === 'ribbon') points = '4,6 96,6 84,50 96,94 4,94 16,50';
+      else if (s.shape === 'star') {
         const pts: string[] = [];
         for (let i = 0; i < 10; i++) {
           const ang = (i * Math.PI * 2) / 10 - Math.PI / 2;
@@ -2225,17 +2714,36 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         }
         points = pts.join(' ');
       }
-      svg.appendChild(svgEl('polygon', { points, fill, stroke, 'stroke-width': sw, 'vector-effect': 'non-scaling-stroke' }));
+      svg.appendChild(
+        svgEl('polygon', {
+          points,
+          fill,
+          stroke,
+          'stroke-width': sw,
+          'vector-effect': 'non-scaling-stroke',
+          ...(dashArr ? { 'stroke-dasharray': dashArr } : {}),
+        }),
+      );
       return svg;
     };
 
-    // Vector Shape Layers (sorted by zIndex)
+    // Vector Shape Layers
     for (const s of [...shapeLayers]
       .filter((item) => item.face === face && item.visible !== false)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))) {
-      const k = layerKeyOf('shape', s.id);
+      const k = `shape:${s.id}`;
       const isSelected = selectedLayerKeys.has(k) || (activeSelectionKind === 'shape' && activeLayerId === s.id);
-      const isPolyVector = s.shape === 'triangle' || s.shape === 'arrow' || s.shape === 'star' || s.shape === 'polygon';
+      const isPolyVector =
+        s.shape === 'triangle' ||
+        s.shape === 'arrow' ||
+        s.shape === 'star' ||
+        s.shape === 'polygon' ||
+        s.shape === 'diamond' ||
+        s.shape === 'octagon' ||
+        s.shape === 'arch' ||
+        s.shape === 'plaque' ||
+        s.shape === 'ribbon';
+      const borderStyle = s.strokeDash === 'dashed' ? 'dashed' : s.strokeDash === 'dotted' ? 'dotted' : 'solid';
       const shapeNode = el('div', {
         className: `bv-cover-drag-item qv-cover-shape${isSelected ? ' is-selected' : ''}`,
         attrs: { 'data-shape-id': s.id, 'data-layer-key': k },
@@ -2246,18 +2754,23 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           height: s.shape === 'line' ? `${Math.max(2, s.strokeWidth || 2)}px` : `${s.heightPct}%`,
           opacity: String(s.opacity),
           mixBlendMode: s.blendMode || 'normal',
-          zIndex: String(2 + (s.zIndex ?? 0)),
-          transform: `translate(-50%, -50%) rotate(${s.rotationDeg}deg)`,
+          zIndex: String(10 + (s.zIndex ?? 20)),
+          transform: `translate(-50%, -50%) rotate(${s.rotationDeg}deg) scale(${s.flipX ? -1 : 1}, ${s.flipY ? -1 : 1})`,
           borderRadius: isPolyVector ? '0px' : s.shape === 'circle' || s.shape === 'badge' ? '999px' : `${s.cornerRadius}px`,
           background: isPolyVector
             ? 'transparent'
             : s.shape === 'line'
               ? s.strokeColor
               : s.gradientEndColor
-                ? `linear-gradient(135deg, ${s.fillColor}, ${s.gradientEndColor})`
+                ? `linear-gradient(${s.gradientAngle ?? 135}deg, ${s.fillColor}, ${s.gradientEndColor})`
                 : s.fillColor,
-          border: !isPolyVector && s.shape !== 'line' && s.strokeWidth > 0 ? `${s.strokeWidth}px solid ${s.strokeColor}` : 'none',
-          padding: isPolyVector ? '0' : undefined,
+          border: !isPolyVector && s.shape !== 'line' && s.strokeWidth > 0 ? `${s.strokeWidth}px ${borderStyle} ${s.strokeColor}` : 'none',
+          boxShadow: s.shape === 'double-frame'
+            ? `inset 0 0 0 5px transparent, inset 0 0 0 6.5px ${s.strokeColor || cover.accentColor}`
+            : s.shadowBlur
+              ? `0 4px ${s.shadowBlur}px ${s.shadowColor || 'rgba(0,0,0,0.45)'}`
+              : undefined,
+          padding: '0',
         },
       });
       if (isPolyVector) {
@@ -2273,30 +2786,24 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             if (s.shape !== 'line') shapeNode.style.height = `${nh}%`;
             mutateCover(actions, (c) => ({
               ...c,
-              shapeLayers: (c.shapeLayers ?? []).map((item) =>
-                item.id === s.id ? { ...item, widthPct: nw, heightPct: nh } : item,
-              ),
+              shapeLayers: (c.shapeLayers ?? []).map((item) => (item.id === s.id ? { ...item, widthPct: nw, heightPct: nh } : item)),
             }), false, false);
           },
           onRotate: (deg, commit) => {
-            applyDragToStyle(shapeNode, s.xPct, s.yPct, deg, false, false);
+            applyDragToStyle(shapeNode, s.xPct, s.yPct, deg, Boolean(s.flipX), Boolean(s.flipY));
             mutateCover(actions, (c) => ({
               ...c,
-              shapeLayers: (c.shapeLayers ?? []).map((item) =>
-                item.id === s.id ? { ...item, rotationDeg: deg } : item,
-              ),
+              shapeLayers: (c.shapeLayers ?? []).map((item) => (item.id === s.id ? { ...item, rotationDeg: deg } : item)),
             }), commit, commit);
           },
         });
       }
-      bindMagneticDrag(
+      bindCanvaBoardDrag(
         shapeNode,
         k,
-        s.widthPct,
-        s.heightPct,
         s.locked,
         () => s.rotationDeg,
-        () => [false, false],
+        () => [Boolean(s.flipX), Boolean(s.flipY)],
         (additive) => {
           setSingleSelection(cover, 'shape', s.id, additive);
           activeInspectorTab = 'properties';
@@ -2304,24 +2811,20 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         (nx, ny) =>
           mutateCover(actions, (c) => ({
             ...c,
-            shapeLayers: (c.shapeLayers ?? []).map((item) =>
-              item.id === s.id ? { ...item, xPct: nx, yPct: ny } : item,
-            ),
+            shapeLayers: (c.shapeLayers ?? []).map((item) => (item.id === s.id ? { ...item, xPct: nx, yPct: ny } : item)),
           })),
       );
-      attachLayerContextMenu(shapeNode, 'shape', s.id, s.locked ?? false);
+      attachContextMenu(shapeNode, () => buildUniversalSelectionMenu('shape', s.id));
       faceEl.appendChild(shapeNode);
     }
 
-    // Graphic SVG / PNG Layers (sorted by zIndex)
+    // Graphic / Ornament / Upload Layers
     for (const gLayer of [...graphicLayers]
       .filter((item) => item.face === face && item.visible !== false)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))) {
-      const k = layerKeyOf('graphic', gLayer.id);
+      const k = `graphic:${gLayer.id}`;
       const isSelected = selectedLayerKeys.has(k) || (activeSelectionKind === 'graphic' && activeLayerId === gLayer.id);
-      const sx = gLayer.flipX ? -1 : 1;
-      const sy = gLayer.flipY ? -1 : 1;
-      const filterStr = `brightness(${gLayer.brightnessPct ?? 100}%) contrast(${gLayer.contrastPct ?? 100}%) saturate(${gLayer.saturationPct ?? 100}%) blur(${gLayer.blurPx ?? 0}px)`;
+      const filterStr = `brightness(${gLayer.brightnessPct ?? 100}%) contrast(${gLayer.contrastPct ?? 100}%) saturate(${gLayer.saturationPct ?? 100}%) grayscale(${gLayer.grayscalePct ?? 0}%) sepia(${gLayer.sepiaPct ?? 0}%) blur(${gLayer.blurPx ?? 0}px)`;
       const gNode = el(
         'div',
         {
@@ -2333,15 +2836,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             width: `${gLayer.widthPct}%`,
             opacity: String(gLayer.opacity),
             mixBlendMode: gLayer.blendMode || 'normal',
-            zIndex: String(2 + (gLayer.zIndex ?? 0)),
-            transform: `translate(-50%, -50%) rotate(${gLayer.rotationDeg}deg) scale(${sx}, ${sy})`,
+            zIndex: String(10 + (gLayer.zIndex ?? 20)),
+            transform: `translate(-50%, -50%) rotate(${gLayer.rotationDeg}deg) scale(${gLayer.flipX ? -1 : 1}, ${gLayer.flipY ? -1 : 1})`,
             filter: filterStr,
             borderRadius: gLayer.borderRadiusPct ? `${gLayer.borderRadiusPct}%` : undefined,
+            border: gLayer.strokeWidth && gLayer.strokeWidth > 0 ? `${gLayer.strokeWidth}px solid ${gLayer.strokeColor || '#c7a97b'}` : undefined,
+            boxShadow: gLayer.shadowBlur ? `0 4px ${gLayer.shadowBlur}px ${gLayer.shadowColor || 'rgba(0,0,0,0.45)'}` : undefined,
             overflow: gLayer.borderRadiusPct ? 'hidden' : undefined,
+            padding: '0',
           },
         },
         el('img', {
-          attrs: { src: gLayer.dataUrl, alt: gLayer.name },
+          attrs: { src: gLayer.dataUrl, alt: gLayer.name, draggable: 'false' },
           style: { width: '100%', height: 'auto', display: 'block', pointerEvents: 'none' },
         }),
       );
@@ -2351,31 +2857,25 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           initialH: gLayer.widthPct,
           initialRot: gLayer.rotationDeg,
           onResize: (nw) => {
-            const clamped = Math.max(8, Math.min(95, nw));
+            const clamped = clamp(nw, 6, 96);
             gNode.style.width = `${clamped}%`;
             mutateCover(actions, (c) => ({
               ...c,
-              graphicLayers: (c.graphicLayers ?? []).map((item) =>
-                item.id === gLayer.id ? { ...item, widthPct: clamped } : item,
-              ),
+              graphicLayers: (c.graphicLayers ?? []).map((item) => (item.id === gLayer.id ? { ...item, widthPct: clamped } : item)),
             }), false, false);
           },
           onRotate: (deg, commit) => {
             applyDragToStyle(gNode, gLayer.xPct, gLayer.yPct, deg, Boolean(gLayer.flipX), Boolean(gLayer.flipY));
             mutateCover(actions, (c) => ({
               ...c,
-              graphicLayers: (c.graphicLayers ?? []).map((item) =>
-                item.id === gLayer.id ? { ...item, rotationDeg: deg } : item,
-              ),
+              graphicLayers: (c.graphicLayers ?? []).map((item) => (item.id === gLayer.id ? { ...item, rotationDeg: deg } : item)),
             }), commit, commit);
           },
         });
       }
-      bindMagneticDrag(
+      bindCanvaBoardDrag(
         gNode,
         k,
-        gLayer.widthPct,
-        20,
         gLayer.locked,
         () => gLayer.rotationDeg,
         () => [Boolean(gLayer.flipX), Boolean(gLayer.flipY)],
@@ -2386,29 +2886,30 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         (nx, ny) =>
           mutateCover(actions, (c) => ({
             ...c,
-            graphicLayers: (c.graphicLayers ?? []).map((item) =>
-              item.id === gLayer.id ? { ...item, xPct: nx, yPct: ny } : item,
-            ),
+            graphicLayers: (c.graphicLayers ?? []).map((item) => (item.id === gLayer.id ? { ...item, xPct: nx, yPct: ny } : item)),
           })),
       );
-      attachLayerContextMenu(gNode, 'graphic', gLayer.id, gLayer.locked ?? false);
+      attachContextMenu(gNode, () => buildUniversalSelectionMenu('graphic', gLayer.id));
       faceEl.appendChild(gNode);
     }
 
-    // Custom Typography Layers (sorted by zIndex + live artboard double-click edit)
+    // Custom Typography Layers (explicit box widthPct prevents wrapping near edges!)
     for (const tl of [...textLayers]
       .filter((item) => item.face === face && item.visible !== false)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0))) {
-      const k = layerKeyOf('text', tl.id);
+      const k = `text:${tl.id}`;
       const isSelected = selectedLayerKeys.has(k) || (activeSelectionKind === 'text' && activeLayerId === tl.id);
       const layerFont = tl.fontFamily ? resolveEffectiveFontCss('garamond', tl.fontFamily) : fontCss;
+      const boxW = tl.widthPct ?? 72;
       const tNode = el('div', {
-        className: `bv-cover-drag-item${isSelected ? ' is-selected' : ''}`,
+        className: `bv-cover-drag-item qv-cover-textbox${isSelected ? ' is-selected' : ''}`,
         attrs: { 'data-text-id': tl.id, 'data-layer-key': k },
         text: tl.uppercase ? tl.text.toUpperCase() : tl.text,
         style: {
           left: `${tl.xPct}%`,
           top: `${tl.yPct}%`,
+          width: `${boxW}%`,
+          maxWidth: 'none',
           fontSize: `${tl.fontSize}px`,
           fontFamily: layerFont,
           color: tl.color,
@@ -2421,9 +2922,9 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           lineHeight: String(tl.lineHeight),
           opacity: String(tl.opacity),
           mixBlendMode: tl.blendMode || 'normal',
-          zIndex: String(2 + (tl.zIndex ?? 0)),
+          zIndex: String(10 + (tl.zIndex ?? 20)),
           transform: `translate(-50%, -50%) rotate(${tl.rotationDeg}deg)`,
-          textShadow: tl.shadowBlur ? `0 2px ${tl.shadowBlur}px rgba(0,0,0,0.6)` : 'none',
+          textShadow: tl.shadowBlur ? `0 2px ${tl.shadowBlur}px ${tl.shadowColor || 'rgba(0,0,0,0.6)'}` : 'none',
           webkitTextStroke: tl.strokeWidth ? `${tl.strokeWidth}px ${tl.strokeColor || '#000'}` : undefined,
         },
         on: {
@@ -2435,6 +2936,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
               tl.text,
               tl.xPct,
               tl.yPct,
+              boxW,
               tl.fontSize,
               layerFont,
               tl.color,
@@ -2450,35 +2952,39 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
       if (isSelected) {
         appendSelectionHandles(tNode, {
-          initialW: tl.fontSize * 2,
+          initialW: boxW,
           initialH: tl.fontSize * 2,
           initialRot: tl.rotationDeg,
-          onResize: (nw) => {
-            const nextFont = Math.max(8, Math.min(72, Math.round(nw / 2)));
-            tNode.style.fontSize = `${nextFont}px`;
-            mutateCover(actions, (c) => ({
-              ...c,
-              textLayers: (c.textLayers ?? []).map((item) =>
-                item.id === tl.id ? { ...item, fontSize: nextFont } : item,
-              ),
-            }), false, false);
+          textWidthResize: true,
+          onResize: (nw, _nh, dir) => {
+            if (dir === 'e' || dir === 'w') {
+              const clampedW = clamp(nw, 14, 96);
+              tNode.style.width = `${clampedW}%`;
+              mutateCover(actions, (c) => ({
+                ...c,
+                textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, widthPct: clampedW } : item)),
+              }), false, false);
+            } else {
+              const nextFont = clamp(Math.round((nw / Math.max(10, boxW)) * tl.fontSize), 8, 72);
+              tNode.style.fontSize = `${nextFont}px`;
+              mutateCover(actions, (c) => ({
+                ...c,
+                textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, fontSize: nextFont } : item)),
+              }), false, false);
+            }
           },
           onRotate: (deg, commit) => {
             applyDragToStyle(tNode, tl.xPct, tl.yPct, deg, false, false);
             mutateCover(actions, (c) => ({
               ...c,
-              textLayers: (c.textLayers ?? []).map((item) =>
-                item.id === tl.id ? { ...item, rotationDeg: deg } : item,
-              ),
+              textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, rotationDeg: deg } : item)),
             }), commit, commit);
           },
         });
       }
-      bindMagneticDrag(
+      bindCanvaBoardDrag(
         tNode,
         k,
-        28,
-        8,
         tl.locked,
         () => tl.rotationDeg,
         () => [false, false],
@@ -2489,16 +2995,86 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         (nx, ny) =>
           mutateCover(actions, (c) => ({
             ...c,
-            textLayers: (c.textLayers ?? []).map((item) =>
-              item.id === tl.id ? { ...item, xPct: nx, yPct: ny } : item,
-            ),
+            textLayers: (c.textLayers ?? []).map((item) => (item.id === tl.id ? { ...item, xPct: nx, yPct: ny } : item)),
           })),
       );
-      attachLayerContextMenu(tNode, 'text', tl.id, tl.locked ?? false);
+      attachContextMenu(tNode, () => buildUniversalSelectionMenu('text', tl.id));
       faceEl.appendChild(tNode);
     }
 
-    // Vector Path / Freehand Layers + Desktop Interactive Drawing
+    // Customizable Freely-Movable Scanner Code on its designated face
+    const bc = cover.barcode;
+    if (bc && bc.visible && cover.showBarcodeBox !== false && bc.face === face) {
+      const k = 'barcode:main';
+      const isSelected = selectedLayerKeys.has(k) || activeSelectionKind === 'barcode';
+      const bcSvg = buildScannerCodeSvgMarkup(bc);
+      const bcUrl = encodeSvgStringToDataUrl(bcSvg);
+      const bcNode = el(
+        'div',
+        {
+          className: `bv-cover-drag-item qv-cover-barcode-node${isSelected ? ' is-selected' : ''}`,
+          attrs: { 'data-layer-key': k },
+          style: {
+            left: `${bc.xPct}%`,
+            top: `${bc.yPct}%`,
+            width: `${bc.widthPct}%`,
+            height: `${bc.heightPct}%`,
+            opacity: String(bc.opacity ?? 1),
+            zIndex: String(10 + (bc.zIndex ?? 15)),
+            transform: `translate(-50%, -50%) rotate(${bc.rotationDeg || 0}deg)`,
+            padding: '0',
+          },
+        },
+        el('img', {
+          attrs: { src: bcUrl, alt: 'Cover scanner barcode', draggable: 'false' },
+          style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' },
+        }),
+      );
+      if (isSelected) {
+        appendSelectionHandles(bcNode, {
+          initialW: bc.widthPct,
+          initialH: bc.heightPct,
+          initialRot: bc.rotationDeg,
+          onResize: (nw, nh) => {
+            const cw = clamp(nw, 10, 88);
+            const ch = clamp(nh, 5, 45);
+            bcNode.style.width = `${cw}%`;
+            bcNode.style.height = `${ch}%`;
+            mutateCover(actions, (c) => ({
+              ...c,
+              barcode: { ...(c.barcode ?? bc), widthPct: cw, heightPct: ch },
+            }), false, false);
+          },
+          onRotate: (deg, commit) => {
+            applyDragToStyle(bcNode, bc.xPct, bc.yPct, deg, false, false);
+            mutateCover(actions, (c) => ({
+              ...c,
+              barcode: { ...(c.barcode ?? bc), rotationDeg: deg },
+            }), commit, commit);
+          },
+        });
+      }
+      bindCanvaBoardDrag(
+        bcNode,
+        k,
+        bc.locked,
+        () => bc.rotationDeg || 0,
+        () => [false, false],
+        (additive) => {
+          setSingleSelection(cover, 'barcode', 'main', additive);
+          activeInspectorTab = 'properties';
+        },
+        (nx, ny) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            barcode: { ...(c.barcode ?? bc), xPct: nx, yPct: ny },
+          })),
+      );
+      attachContextMenu(bcNode, () => buildUniversalSelectionMenu('barcode', 'main'));
+      faceEl.appendChild(bcNode);
+    }
+
+    // Vector Path / Freehand Layers
     const facePaths = [...pathLayers]
       .filter((p) => p.face === face && p.visible !== false && p.points.length >= 2)
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
@@ -2514,9 +3090,8 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         layerSvg.style.inset = '0';
         layerSvg.style.width = '100%';
         layerSvg.style.height = '100%';
-        layerSvg.style.zIndex = String(2 + (pl.zIndex ?? 0));
+        layerSvg.style.zIndex = String(10 + (pl.zIndex ?? 20));
         layerSvg.style.pointerEvents = 'none';
-
         const d =
           pl.points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.xPct.toFixed(2)} ${pt.yPct.toFixed(2)}`).join(' ') +
           (pl.closed ? ' Z' : '');
@@ -2531,14 +3106,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           opacity: String(pl.opacity),
           'vector-effect': 'non-scaling-stroke',
         });
-        if (pl.blendMode && pl.blendMode !== 'normal') {
-          pNode.style.mixBlendMode = pl.blendMode;
-        }
+        if (pl.blendMode && pl.blendMode !== 'normal') pNode.style.mixBlendMode = pl.blendMode;
         pNode.style.pointerEvents = 'stroke';
         pNode.style.cursor = 'pointer';
-        if (isSel) {
-          pNode.setAttribute('filter', 'drop-shadow(0 0 2px #3b82f6)');
-        }
+        if (isSel) pNode.setAttribute('filter', 'drop-shadow(0 0 2px #3b82f6)');
         pNode.addEventListener('pointerdown', (e) => {
           e.stopPropagation();
           setSingleSelection(cover, 'path', pl.id, false);
@@ -2551,11 +3122,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     }
 
     if (isDesktopProCover && drawBrushMode !== 'off' && activeTargetFace() === face) {
-      const pathOverlaySvg = svgEl('svg', {
-        className: 'qv-cover-path-overlay',
-        viewBox: '0 0 100 100',
-        preserveAspectRatio: 'none',
-      });
+      const pathOverlaySvg = svgEl('svg', { className: 'qv-cover-path-overlay', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
       pathOverlaySvg.style.position = 'absolute';
       pathOverlaySvg.style.inset = '0';
       pathOverlaySvg.style.width = '100%';
@@ -2563,58 +3130,13 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       pathOverlaySvg.style.zIndex = '500';
       pathOverlaySvg.style.pointerEvents = 'auto';
       pathOverlaySvg.style.cursor = 'crosshair';
-
-      for (const pl of facePaths) {
-        const d =
-          pl.points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.xPct.toFixed(2)} ${pt.yPct.toFixed(2)}`).join(' ') +
-          (pl.closed ? ' Z' : '');
-        const pNode = svgEl('path', {
-          d,
-          fill: pl.fillColor && pl.fillColor !== 'transparent' ? pl.fillColor : 'none',
-          stroke: pl.strokeColor,
-          'stroke-width': String(Math.max(0.4, pl.strokeWidth * 0.35)),
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          opacity: String(pl.opacity),
-          'vector-effect': 'non-scaling-stroke',
-        });
-        pathOverlaySvg.appendChild(pNode);
-      }
-
-      if (drawBrushMode === 'pen' && pendingPenPoints.length > 0 && activeTargetFace() === face) {
-        const draftD = pendingPenPoints.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.xPct.toFixed(2)} ${pt.yPct.toFixed(2)}`).join(' ');
-        pathOverlaySvg.appendChild(
-          svgEl('path', {
-            d: draftD,
-            fill: 'none',
-            stroke: drawStrokeColor,
-            'stroke-width': String(Math.max(1, drawStrokeWidth)),
-            'stroke-dasharray': '3 3',
-            'vector-effect': 'non-scaling-stroke',
-          }),
-        );
-        for (const pt of pendingPenPoints) {
-          pathOverlaySvg.appendChild(
-            svgEl('circle', {
-              cx: pt.xPct,
-              cy: pt.yPct,
-              r: '1.1',
-              fill: '#ffffff',
-              stroke: drawStrokeColor,
-              'stroke-width': '0.4',
-            }),
-          );
-        }
-      }
-
       const toPct = (ev: PointerEvent): CoverPathPoint => {
         const rect = pathOverlaySvg.getBoundingClientRect();
         return {
-          xPct: Math.max(0, Math.min(100, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100)),
-          yPct: Math.max(0, Math.min(100, ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100)),
+          xPct: clamp(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100, 0, 100),
+          yPct: clamp(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100, 0, 100),
         };
       };
-
       if (drawBrushMode === 'pen') {
         pathOverlaySvg.addEventListener('pointerdown', (e) => {
           e.stopPropagation();
@@ -2643,10 +3165,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             const last = activeStroke[activeStroke.length - 1];
             if (Math.hypot(pt.xPct - last.xPct, pt.yPct - last.yPct) >= 1.1) {
               activeStroke.push(pt);
-              liveEl?.setAttribute(
-                'd',
-                activeStroke.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.xPct.toFixed(2)} ${p.yPct.toFixed(2)}`).join(' '),
-              );
+              liveEl?.setAttribute('d', activeStroke.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.xPct.toFixed(2)} ${p.yPct.toFixed(2)}`).join(' '));
             }
           };
           const onUp = () => {
@@ -2661,8 +3180,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
                 fillColor: drawClosedPath ? drawFillColor : 'transparent',
                 blendMode: drawBlendMode,
               });
-              activeSelectionKind = 'path';
-              activeLayerId = created.id;
+              setSingleSelection(cover, 'path', created.id, false);
               mutateCover(actions, (c) => ({ ...c, pathLayers: [...(c.pathLayers ?? []), created] }));
             }
           };
@@ -2681,181 +3199,182 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           (ev) => {
             if (!commentPinMode) return;
             const rect = faceEl.getBoundingClientRect();
-            const xPct = Math.max(4, Math.min(96, Math.round(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
-            const yPct = Math.max(4, Math.min(96, Math.round(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100)));
+            const xPct = clamp(Math.round(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100), 4, 96);
+            const yPct = clamp(Math.round(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100), 4, 96);
             const author = project.activeAuthorLabel || penName || 'Reviewer';
             commentPinMode = false;
             mutateCover(actions, (c) => ({
               ...c,
-              comments: [
-                ...(c.comments ?? []),
-                {
-                  id: newId('cpin'),
-                  face,
-                  xPct,
-                  yPct,
-                  author,
-                  text: `Cover feedback pin (${xPct}%, ${yPct}%)`,
-                  resolved: false,
-                  createdAt: new Date().toISOString(),
-                },
-              ],
+              comments: [...(c.comments ?? []), { id: newId('cpin'), face, xPct, yPct, author, text: `Review pin (${xPct}%, ${yPct}%)`, resolved: false, createdAt: new Date().toISOString() }],
             }));
           },
           { once: true },
         );
       }
-
       comments.forEach((cm, idx) => {
         if (cm.face !== face) return;
-        const pin = el('button', {
-          className: `qv-cover-pin${cm.resolved ? ' is-resolved' : ''}`,
-          text: String(idx + 1),
-          attrs: { type: 'button', title: `${cm.author}: ${cm.text}` },
-          style: { left: `${cm.xPct}%`, top: `${cm.yPct}%` },
-          on: {
-            click: (e) => {
-              e.stopPropagation();
-              activeToolTab = 'collab';
-              renderCoverStudio(container, actions);
+        faceEl.appendChild(
+          el('button', {
+            className: `qv-cover-pin${cm.resolved ? ' is-resolved' : ''}`,
+            text: String(idx + 1),
+            attrs: { type: 'button', 'aria-label': `Review pin ${idx + 1}` },
+            tooltip: { title: cm.author, short: cm.text },
+            style: { left: `${cm.xPct}%`, top: `${cm.yPct}%` },
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                activeToolTab = 'collab';
+                renderCoverStudio(container, actions);
+              },
             },
-          },
-        });
-        faceEl.appendChild(pin);
+          }),
+        );
       });
     }
+
+    return { bindCanvaBoardDrag, appendSelectionHandles };
   };
 
-  const bumpLayerZ = (kind: 'text' | 'shape' | 'graphic' | 'path', id: string, delta: number) => {
-    mutateCover(actions, (c) => ({
-      ...c,
-      textLayers: (c.textLayers ?? []).map((l) => (kind === 'text' && l.id === id ? { ...l, zIndex: (l.zIndex ?? 0) + delta } : l)),
-      shapeLayers: (c.shapeLayers ?? []).map((l) => (kind === 'shape' && l.id === id ? { ...l, zIndex: (l.zIndex ?? 0) + delta } : l)),
-      graphicLayers: (c.graphicLayers ?? []).map((l) => (kind === 'graphic' && l.id === id ? { ...l, zIndex: (l.zIndex ?? 0) + delta } : l)),
-      pathLayers: (c.pathLayers ?? []).map((l) => (kind === 'path' && l.id === id ? { ...l, zIndex: (l.zIndex ?? 0) + delta } : l)),
-    }));
+  // --- Shared Helper for Core Text & Draggable Face Blocks (No Edge Wrapping!) ---
+  const createPositionedTextNode = (
+    faceEl: HTMLElement,
+    faceTools: ReturnType<typeof renderFaceLayers>,
+    opts: {
+      selKind: 'element' | 'face-block';
+      selKey: string;
+      placement: CoverElementPlacement;
+      text: string;
+      innerEl?: HTMLElement;
+      defaultWidthPct: number;
+      defaultColor: string;
+      fontWeightDefault?: string;
+      italicDefault?: boolean;
+      uppercaseDefault?: boolean;
+      extraStyle?: Partial<CSSStyleDeclaration>;
+      onCommitPos: (nx: number, ny: number) => void;
+      onLiveWidth?: (nw: number) => void;
+      onLiveFontSize?: (nf: number) => void;
+      onLiveRotate?: (deg: number, commit: boolean) => void;
+      onDblClickEdit?: (nextVal: string) => void;
+    },
+  ) => {
+    const pl = opts.placement;
+    if (!pl.visible) return;
+    const itemKey = keyForSelection(opts.selKind, opts.selKey);
+    const isSelected =
+      selectedLayerKeys.has(itemKey) ||
+      (opts.selKind === 'element' && activeSelectionKind === 'element' && activeElementKey === opts.selKey) ||
+      (opts.selKind === 'face-block' && activeSelectionKind === 'face-block' && activeFaceElementKey === opts.selKey);
+    const boxW = pl.widthPct ?? opts.defaultWidthPct;
+    const nodeFont = pl.fontFamily ? resolveEffectiveFontCss('garamond', pl.fontFamily) : fontCss;
+    const displayStr = (pl.uppercase ?? opts.uppercaseDefault) ? opts.text.toUpperCase() : opts.text;
+
+    const node = el(
+      'div',
+      {
+        className: `bv-cover-drag-item qv-cover-textbox${isSelected ? ' is-selected' : ''}`,
+        attrs: {
+          'data-cover-el': opts.selKind === 'element' ? opts.selKey : undefined,
+          'data-face-block': opts.selKind === 'face-block' ? opts.selKey : undefined,
+          'data-layer-key': itemKey,
+        },
+        text: opts.innerEl ? undefined : displayStr,
+        style: {
+          left: `${pl.xPct}%`,
+          top: `${pl.yPct}%`,
+          width: `${boxW}%`,
+          maxWidth: 'none',
+          fontSize: `${pl.fontSize}px`,
+          fontFamily: nodeFont,
+          textAlign: pl.align,
+          color: pl.color ?? opts.defaultColor,
+          fontWeight: pl.fontWeight ?? opts.fontWeightDefault ?? '500',
+          fontStyle: (pl.italic ?? opts.italicDefault) ? 'italic' : 'normal',
+          textDecoration: pl.textDecoration ?? 'none',
+          lineHeight: pl.lineHeight ? String(pl.lineHeight) : '1.22',
+          opacity: String(pl.opacity ?? 1),
+          mixBlendMode: pl.blendMode || 'normal',
+          backgroundColor: pl.backgroundColor && pl.backgroundColor !== 'transparent' ? pl.backgroundColor : undefined,
+          letterSpacing: pl.letterSpacingEm !== undefined ? `${pl.letterSpacingEm}em` : undefined,
+          textShadow: pl.shadowBlur ? `0 2px ${pl.shadowBlur}px ${pl.shadowColor || 'rgba(0,0,0,0.6)'}` : undefined,
+          webkitTextStroke: pl.strokeWidth ? `${pl.strokeWidth}px ${pl.strokeColor || '#000'}` : undefined,
+          transform: `translate(-50%, -50%) rotate(${pl.rotationDeg ?? 0}deg)`,
+          zIndex: String(10 + (pl.zIndex ?? 11)),
+          ...(opts.extraStyle ?? {}),
+        },
+        on: opts.onDblClickEdit
+          ? {
+              dblclick: (e) => {
+                e.stopPropagation();
+                startInlineTextEdit(
+                  faceEl,
+                  opts.text,
+                  pl.xPct,
+                  pl.yPct,
+                  boxW,
+                  pl.fontSize,
+                  nodeFont,
+                  pl.color ?? opts.defaultColor,
+                  pl.align,
+                  opts.onDblClickEdit!,
+                );
+              },
+            }
+          : undefined,
+      },
+      opts.innerEl ?? null,
+    );
+
+    if (isSelected) {
+      faceTools.appendSelectionHandles(node, {
+        initialW: boxW,
+        initialH: pl.fontSize * 1.6,
+        initialRot: pl.rotationDeg ?? 0,
+        textWidthResize: true,
+        onResize: (nw, _nh, dir) => {
+          if (dir === 'e' || dir === 'w') {
+            const cw = clamp(nw, 14, 96);
+            node.style.width = `${cw}%`;
+            opts.onLiveWidth?.(cw);
+          } else {
+            const nf = clamp(Math.round((nw / Math.max(10, boxW)) * pl.fontSize), 8, 72);
+            node.style.fontSize = `${nf}px`;
+            opts.onLiveFontSize?.(nf);
+          }
+        },
+        onRotate: opts.onLiveRotate
+          ? (deg, commit) => {
+              applyDragToStyle(node, pl.xPct, pl.yPct, deg, false, false);
+              opts.onLiveRotate?.(deg, commit);
+            }
+          : undefined,
+      });
+    }
+
+    faceTools.bindCanvaBoardDrag(
+      node,
+      itemKey,
+      pl.locked,
+      () => pl.rotationDeg ?? 0,
+      () => [false, false],
+      (additive) => {
+        setSingleSelection(cover, opts.selKind, opts.selKey, additive);
+        activeInspectorTab = 'properties';
+      },
+      opts.onCommitPos,
+    );
+    attachContextMenu(node, () => buildUniversalSelectionMenu(opts.selKind, opts.selKey));
+    faceEl.appendChild(node);
   };
 
-  function attachLayerContextMenu(
-    node: HTMLElement,
-    kind: 'text' | 'shape' | 'graphic',
-    id: string,
-    locked: boolean,
-  ): void {
-    attachContextMenu(node, () => [
-      {
-        heading: 'Cover Layer Actions',
-        items: [
-          {
-            label: 'Bring Forward',
-            icon: 'bring-front',
-            onSelect: () => bumpLayerZ(kind, id, 1),
-          },
-          {
-            label: 'Send Backward',
-            icon: 'send-back',
-            onSelect: () => bumpLayerZ(kind, id, -1),
-          },
-          {
-            label: 'Align Center Horizontally',
-            icon: 'align-center',
-            onSelect: () => {
-              if (kind === 'text') {
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  textLayers: (c.textLayers ?? []).map((l) => (l.id === id ? { ...l, xPct: 50 } : l)),
-                }));
-              } else if (kind === 'shape') {
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  shapeLayers: (c.shapeLayers ?? []).map((l) => (l.id === id ? { ...l, xPct: 50 } : l)),
-                }));
-              } else {
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  graphicLayers: (c.graphicLayers ?? []).map((l) => (l.id === id ? { ...l, xPct: 50 } : l)),
-                }));
-              }
-            },
-          },
-          {
-            label: 'Duplicate Layer',
-            icon: 'copy-layer',
-            onSelect: () => {
-              const dupId = newId('dup');
-              activeSelectionKind = kind;
-              activeLayerId = dupId;
-              mutateCover(actions, (c) => {
-                if (kind === 'text') {
-                  const src = (c.textLayers ?? []).find((l) => l.id === id);
-                  if (!src) return c;
-                  return {
-                    ...c,
-                    textLayers: [...(c.textLayers ?? []), { ...src, id: dupId, xPct: Math.min(92, src.xPct + 4), yPct: Math.min(92, src.yPct + 4) }],
-                  };
-                }
-                if (kind === 'shape') {
-                  const src = (c.shapeLayers ?? []).find((l) => l.id === id);
-                  if (!src) return c;
-                  return {
-                    ...c,
-                    shapeLayers: [...(c.shapeLayers ?? []), { ...src, id: dupId, xPct: Math.min(92, src.xPct + 4), yPct: Math.min(92, src.yPct + 4) }],
-                  };
-                }
-                const src = (c.graphicLayers ?? []).find((l) => l.id === id);
-                if (!src) return c;
-                return {
-                  ...c,
-                  graphicLayers: [...(c.graphicLayers ?? []), { ...src, id: dupId, xPct: Math.min(92, src.xPct + 4), yPct: Math.min(92, src.yPct + 4) }],
-                };
-              });
-            },
-          },
-          {
-            label: locked ? 'Unlock Position' : 'Lock Position',
-            icon: locked ? 'unlock' : 'lock',
-            onSelect: () => {
-              mutateCover(actions, (c) => ({
-                ...c,
-                textLayers: (c.textLayers ?? []).map((l) => (kind === 'text' && l.id === id ? { ...l, locked: !locked } : l)),
-                shapeLayers: (c.shapeLayers ?? []).map((l) => (kind === 'shape' && l.id === id ? { ...l, locked: !locked } : l)),
-                graphicLayers: (c.graphicLayers ?? []).map((l) => (kind === 'graphic' && l.id === id ? { ...l, locked: !locked } : l)),
-              }));
-            },
-          },
-        ],
-      },
-      {
-        items: [
-          {
-            label: 'Delete Layer',
-            icon: 'trash',
-            danger: true,
-            onSelect: () => {
-              activeSelectionKind = 'element';
-              activeElementKey = 'title';
-              activeLayerId = '';
-              mutateCover(actions, (c) => ({
-                ...c,
-                textLayers: (c.textLayers ?? []).filter((l) => !(kind === 'text' && l.id === id)),
-                shapeLayers: (c.shapeLayers ?? []).filter((l) => !(kind === 'shape' && l.id === id)),
-                graphicLayers: (c.graphicLayers ?? []).filter((l) => !(kind === 'graphic' && l.id === id)),
-              }));
-            },
-          },
-        ],
-      },
-    ]);
-  }
-
+  // --- Build Faces ---
   const buildFrontFace = (): HTMLElement => {
     const isWrapMulti = coverWrapMode === 'full-wrap' || coverWrapMode === 'dust-jacket';
     const frontCanvas = el('div', {
-      className: `bv-cover-front${isWrapMulti && activeTargetFace() === 'front' ? ' bv-cover-face-active' : ''}`,
+      className: `bv-cover-front bv-cover-board-face${isWrapMulti && activeTargetFace() === 'front' ? ' bv-cover-face-active' : ''}`,
       style: {
         width: `${frontW}px`,
         height: `${frontH}px`,
-        background: computeCoverBackgroundCss(cover, cover.backgroundColor),
         color: cover.textColor,
         fontFamily: fontCss,
       },
@@ -2867,240 +3386,102 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
         },
       },
     });
-
-    if (cover.backgroundImageDataUrl) {
-      frontCanvas.appendChild(
-        el('img', {
-          attrs: { src: cover.backgroundImageDataUrl, alt: 'Cover artwork' },
-          style: {
-            position: 'absolute',
-            inset: '0',
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            pointerEvents: 'none',
-            filter: `brightness(${cover.bgBrightnessPct ?? 100}%) contrast(${cover.bgContrastPct ?? 100}%) blur(${cover.bgBlurPx ?? 0}px)`,
-          },
-        }),
-      );
-      frontCanvas.appendChild(
-        el('div', {
-          className: 'bv-cover-bg-dim',
-          style: { position: 'absolute', inset: '0', background: cover.backgroundColor, opacity: String(cover.imageOverlayOpacity), pointerEvents: 'none' },
-        }),
-      );
+    appendFaceBackdropLayers(frontCanvas, 'front');
+    const hasSeededFrames = shapeLayers.some((s) => s.face === 'front' && s.templateSeeded);
+    if (!hasSeededFrames && (cover.template === 'obsidian-foil' || cover.template === 'ivory-classic')) {
+      frontCanvas.appendChild(el('div', { style: { position: 'absolute', inset: '24px', border: `1.5px solid ${cover.accentColor}`, pointerEvents: 'none', zIndex: '2' } }));
+    } else if (!hasSeededFrames && cover.template === 'editorial-band') {
+      frontCanvas.appendChild(el('div', { style: { position: 'absolute', left: '0', right: '0', top: '62%', height: '6px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
+    } else if (!hasSeededFrames && cover.template === 'minimal-spine') {
+      frontCanvas.appendChild(el('div', { style: { position: 'absolute', left: '24px', top: '24px', bottom: '24px', width: '5px', background: cover.accentColor, pointerEvents: 'none', zIndex: '2' } }));
     }
 
-    if (cover.template === 'obsidian-foil' || cover.template === 'ivory-classic') {
-      frontCanvas.appendChild(
-        el('div', {
-          style: { position: 'absolute', inset: '24px', border: `1.5px solid ${cover.accentColor}`, pointerEvents: 'none' },
-        }),
-      );
-    } else if (cover.template === 'editorial-band') {
-      frontCanvas.appendChild(
-        el('div', {
-          style: { position: 'absolute', left: '0', right: '0', top: '62%', height: '6px', background: cover.accentColor, pointerEvents: 'none' },
-        }),
-      );
-    } else if (cover.template === 'minimal-spine') {
-      frontCanvas.appendChild(
-        el('div', {
-          style: { position: 'absolute', left: '24px', top: '24px', bottom: '24px', width: '5px', background: cover.accentColor, pointerEvents: 'none' },
-        }),
-      );
-    }
+    const faceTools = renderFaceLayers(frontCanvas, 'front');
 
-    renderFaceLayers(frontCanvas, 'front');
-    frontCanvas.append(guideV, guideH, badgeOverlay);
-
-    const makeDraggableElement = (key: CoverElementKey, content: HTMLElement | string) => {
-      const placement = cover.elements[key];
-      if (!placement.visible) return;
-      let dragging = false;
-      let startX = 0;
-      let startY = 0;
-      const isElemSelected = activeSelectionKind === 'element' && activeElementKey === key;
-      const selFrame = isElemSelected
-        ? el(
-            'div',
-            { className: 'qv-cover-sel-box' },
-            el('span', { className: 'qv-cover-handle is-nw' }),
-            el('span', { className: 'qv-cover-handle is-ne' }),
-            el('span', { className: 'qv-cover-handle is-se' }),
-            el('span', { className: 'qv-cover-handle is-sw' }),
-          )
-        : null;
-      const node = el(
-        'div',
-        {
-          className: `bv-cover-drag-item${isElemSelected ? ' is-selected' : ''}`,
-          attrs: { 'data-cover-el': key },
-          style: {
-            left: `${placement.xPct}%`,
-            top: `${placement.yPct}%`,
-            fontSize: `${placement.fontSize}px`,
-            textAlign: placement.align,
-            color: placement.color,
-            opacity: String(placement.opacity ?? 1),
-            letterSpacing: placement.letterSpacingEm !== undefined ? `${placement.letterSpacingEm}em` : undefined,
-          },
-          on: {
-            pointerdown: (e) => {
-              if (e.button !== 0) return;
-              e.stopPropagation();
-              activeEditFace = 'front';
-              activeFaceElementKey = '';
-              activeSelectionKind = 'element';
-              activeElementKey = key;
-              activeLayerId = '';
-              activeInspectorTab = 'properties';
-              if (placement.locked) {
-                setSingleSelection(cover, 'element', key, e.shiftKey);
-                renderCoverStudio(container, actions);
-                return;
-              }
-              dragging = true;
-              startX = e.clientX;
-              startY = e.clientY;
-              try {
-                node.setPointerCapture(e.pointerId);
-              } catch {
-                // Ignore
-              }
-            },
-            pointermove: (e) => {
-              if (!dragging) return;
-              const rect = frontCanvas.getBoundingClientRect();
-              const rawX = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
-              const rawY = Math.max(6, Math.min(94, ((e.clientY - rect.top) / rect.height) * 100));
-              const snapped = computeSmartAlignSnap(rawX, rawY, { snapGrid: snapGridEnabled, gridStepPct });
-              applyDragToStyle(node, snapped.xPct, snapped.yPct);
-              placement.xPct = snapped.xPct;
-              placement.yPct = snapped.yPct;
-              guideV.style.display = snapped.guideX !== null ? 'block' : 'none';
-              if (snapped.guideX !== null) guideV.style.left = `${snapped.guideX}%`;
-              guideH.style.display = snapped.guideY !== null ? 'block' : 'none';
-              if (snapped.guideY !== null) guideH.style.top = `${snapped.guideY}%`;
-            },
-            pointerup: (e) => {
-              if (!dragging) return;
-              dragging = false;
-              guideV.style.display = 'none';
-              guideH.style.display = 'none';
-              if (Math.hypot(e.clientX - startX, e.clientY - startY) < 2) {
-                setSingleSelection(cover, 'element', key, e.shiftKey);
-                renderCoverStudio(container, actions);
-                return;
-              }
-              mutateCover(actions, (c) => ({
-                ...c,
-                elements: { ...c.elements, [key]: { ...c.elements[key], xPct: placement.xPct, yPct: placement.yPct } },
-              }));
-            },
-            dblclick: (e) => {
-              if (key === 'signature') return;
-              e.stopPropagation();
-              const initialVal =
-                key === 'title'
-                  ? project.title
-                  : key === 'subtitle'
-                    ? project.subtitle
-                    : key === 'author'
-                      ? penName
-                      : cover.editionLabel;
-              startInlineTextEdit(
-                frontCanvas,
-                initialVal,
-                placement.xPct,
-                placement.yPct,
-                placement.fontSize,
-                fontCss,
-                placement.color || cover.textColor,
-                placement.align,
-                (nextVal) => {
-                  if (key === 'edition') {
-                    mutateCover(actions, (c) => ({ ...c, editionLabel: nextVal }));
-                  } else {
-                    actions.mutateProject((prev) => {
-                      if (key === 'title') return { ...prev, title: nextVal };
-                      if (key === 'subtitle') return { ...prev, subtitle: nextVal };
-                      const next = normalizeProjectDefaults(prev);
-                      if (next.authorIdentity) next.authorIdentity.penName = nextVal;
-                      return { ...next, author: nextVal };
-                    });
-                  }
-                },
-              );
-            },
-          },
-        },
-        content,
-      );
-      attachContextMenu(node, () => [
-        {
-          heading: `Element: ${key}`,
-          items: [
-            {
-              label: 'Center Horizontally',
-              icon: 'align-center',
-              onSelect: () =>
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  elements: { ...c.elements, [key]: { ...c.elements[key], xPct: 50 } },
-                })),
-            },
-            {
-              label: placement.locked ? 'Unlock Position' : 'Lock Position',
-              icon: placement.locked ? 'unlock' : 'lock',
-              onSelect: () =>
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  elements: { ...c.elements, [key]: { ...c.elements[key], locked: !placement.locked } },
-                })),
-            },
-            {
-              label: 'Hide Element',
-              icon: 'eye-off',
-              onSelect: () =>
-                mutateCover(actions, (c) => ({
-                  ...c,
-                  elements: { ...c.elements, [key]: { ...c.elements[key], visible: false } },
-                })),
-            },
-          ],
-        },
-      ]);
-      if (selFrame) node.appendChild(selFrame);
-      frontCanvas.appendChild(node);
+    const bindCoreText = (
+      key: CoverElementKey,
+      text: string,
+      defaultWidthPct: number,
+      defaultColor: string,
+      fontWeightDefault: string,
+      italicDefault = false,
+      uppercaseDefault = false,
+      letterSpacingDefault?: string,
+      innerEl?: HTMLElement,
+    ) => {
+      createPositionedTextNode(frontCanvas, faceTools, {
+        selKind: 'element',
+        selKey: key,
+        placement: cover.elements[key],
+        text,
+        innerEl,
+        defaultWidthPct,
+        defaultColor,
+        fontWeightDefault,
+        italicDefault,
+        uppercaseDefault,
+        extraStyle: letterSpacingDefault && cover.elements[key].letterSpacingEm === undefined ? { letterSpacing: letterSpacingDefault } : undefined,
+        onCommitPos: (nx, ny) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            elements: { ...c.elements, [key]: { ...c.elements[key], xPct: nx, yPct: ny } },
+          })),
+        onLiveWidth: (nw) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            elements: { ...c.elements, [key]: { ...c.elements[key], widthPct: nw } },
+          }), false, false),
+        onLiveFontSize: (nf) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            elements: { ...c.elements, [key]: { ...c.elements[key], fontSize: nf } },
+          }), false, false),
+        onLiveRotate: (deg, commit) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            elements: { ...c.elements, [key]: { ...c.elements[key], rotationDeg: deg } },
+          }), commit, commit),
+        onDblClickEdit:
+          key === 'signature'
+            ? undefined
+            : (nextVal) => {
+                if (key === 'edition') {
+                  mutateCover(actions, (c) => ({ ...c, editionLabel: nextVal }));
+                } else {
+                  actions.mutateProject((prev) => {
+                    if (key === 'title') return { ...prev, title: nextVal };
+                    if (key === 'subtitle') return { ...prev, subtitle: nextVal };
+                    const next = normalizeProjectDefaults(prev);
+                    if (next.authorIdentity) next.authorIdentity.penName = nextVal;
+                    return { ...next, author: nextVal };
+                  });
+                }
+              },
+      });
     };
 
-    makeDraggableElement(
-      'edition',
-      el('div', {
-        text: cover.editionLabel,
-        style: { letterSpacing: '0.16em', textTransform: 'uppercase', color: cover.elements.edition.color || cover.accentColor, fontWeight: '600' },
-      }),
-    );
-    makeDraggableElement('title', el('div', { text: project.title, style: { fontWeight: cover.elements.title.fontWeight || '600', lineHeight: '1.12' } }));
-    makeDraggableElement('subtitle', el('div', { text: project.subtitle, style: { fontStyle: 'italic', opacity: '0.88' } }));
-    makeDraggableElement(
-      'author',
-      el('div', { text: penName, style: { letterSpacing: '0.14em', textTransform: 'uppercase', fontWeight: '600' } }),
-    );
+    bindCoreText('edition', cover.editionLabel, 76, cover.accentColor, '600', false, true, '0.16em');
+    bindCoreText('title', project.title, 82, cover.textColor, '600');
+    bindCoreText('subtitle', project.subtitle, 78, cover.textColor, '400', true);
+    bindCoreText('author', penName, 76, cover.textColor, '600', false, true, '0.14em');
+
     if (identity.signatureSvgDataUrl) {
-      makeDraggableElement(
+      bindCoreText(
         'signature',
+        identity.signatureText || penName,
+        42,
+        cover.accentColor,
+        '400',
+        false,
+        false,
+        undefined,
         el('img', {
-          attrs: { src: identity.signatureSvgDataUrl, alt: `${penName} signature` },
-          style: { maxWidth: '120px', maxHeight: '48px', pointerEvents: 'none' },
+          attrs: { src: identity.signatureSvgDataUrl, alt: `${penName} signature`, draggable: 'false' },
+          style: { maxWidth: '100%', maxHeight: '48px', pointerEvents: 'none', display: 'block', margin: '0 auto' },
         }),
       );
     } else if (identity.signatureText) {
-      makeDraggableElement(
-        'signature',
-        el('div', { text: identity.signatureText, style: { fontStyle: 'italic', color: cover.accentColor } }),
-      );
+      bindCoreText('signature', identity.signatureText, 64, cover.accentColor, '400', true);
     }
 
     return frontCanvas;
@@ -3108,112 +3489,133 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
 
   const buildBackFace = (): HTMLElement => {
     const isWrapMulti = coverWrapMode === 'full-wrap' || coverWrapMode === 'dust-jacket';
-    const selectFaceField = (fieldKey: FaceEditableFieldKey, ev: Event) => {
-      ev.stopPropagation();
-      clearCoverSelection();
-      activeEditFace = 'back';
-      activeFaceElementKey = fieldKey;
-      activeInspectorTab = 'properties';
-      renderCoverStudio(container, actions);
-    };
     const back = el('div', {
-      className: `bv-cover-back${isWrapMulti && activeTargetFace() === 'back' ? ' bv-cover-face-active' : ''}`,
+      className: `bv-cover-back bv-cover-board-face${isWrapMulti && activeTargetFace() === 'back' ? ' bv-cover-face-active' : ''}`,
       style: {
         width: `${frontW}px`,
         height: `${frontH}px`,
-        background: cover.backBackgroundColor || cover.backgroundColor,
         color: cover.textColor,
         fontFamily: fontCss,
       },
       on: {
         pointerdown: (e) => {
           const tgt = e.target as HTMLElement;
-          if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.bv-cover-editable-block') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
+          if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
           activeEditFace = 'back';
         },
       },
     });
-    renderFaceLayers(back, 'back');
-    back.append(
-      el('div', {
-        className: `bv-cover-editable-block${activeFaceElementKey === 'back-headline' ? ' is-selected' : ''}`,
-        text: cover.backHeadline || project.title,
-        style: { fontSize: '18px', fontWeight: '600', color: cover.accentColor, lineHeight: '1.2', position: 'relative', zIndex: '3' },
-        on: { click: (e) => selectFaceField('back-headline', e) },
-      }),
-      el('p', {
-        className: `bv-cover-editable-block${activeFaceElementKey === 'back-blurb' ? ' is-selected' : ''}`,
-        text: cover.backBlurb || 'Click to edit back cover blurb…',
-        style: { margin: '0', fontSize: '13px', lineHeight: '1.6', opacity: cover.backBlurb ? '0.9' : '0.45', position: 'relative', zIndex: '3' },
-        on: { click: (e) => selectFaceField('back-blurb', e) },
-      }),
-      el('p', {
-        className: `bv-cover-editable-block${activeFaceElementKey === 'author-bio' ? ' is-selected' : ''}`,
-        text: cover.authorBio || 'Click to add author bio…',
-        style: {
-          margin: 'auto 0 0',
-          fontSize: '11.5px',
-          lineHeight: '1.5',
-          opacity: cover.authorBio ? '0.72' : '0.42',
-          borderTop: '1px solid rgba(255,255,255,0.12)',
-          paddingTop: '10px',
-          position: 'relative',
-          zIndex: '3',
-        },
-        on: { click: (e) => selectFaceField('author-bio', e) },
-      }),
-      ...(cover.showBarcodeBox !== false
-        ? [
-            el(
-              'div',
-              { className: 'bv-cover-barcode', style: { position: 'relative', zIndex: '3' } },
-              el('div', { className: 'bv-barcode-bars' }),
-              el('span', { text: project.publishing?.isbn || '978-0-000-00000-0' }),
-            ),
-          ]
-        : []),
-    );
+    appendFaceBackdropLayers(back, 'back');
+    const faceTools = renderFaceLayers(back, 'back');
+
+    const bindFaceTextBlock = (fk: 'back-headline' | 'back-blurb' | 'author-bio', text: string, defColor: string) => {
+      const cfg = cover.faceElements?.[fk];
+      if (!cfg) return;
+      createPositionedTextNode(back, faceTools, {
+        selKind: 'face-block',
+        selKey: fk,
+        placement: cfg,
+        text,
+        defaultWidthPct: 80,
+        defaultColor: defColor,
+        onCommitPos: (nx, ny) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, xPct: nx, yPct: ny } },
+          })),
+        onLiveWidth: (nw) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, widthPct: nw } },
+          }), false, false),
+        onLiveFontSize: (nf) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, fontSize: nf } },
+          }), false, false),
+        onLiveRotate: (deg, commit) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, rotationDeg: deg } },
+          }), commit, commit),
+        onDblClickEdit: (val) =>
+          mutateCover(actions, (c) =>
+            fk === 'back-headline'
+              ? { ...c, backHeadline: val }
+              : fk === 'back-blurb'
+                ? { ...c, backBlurb: val }
+                : { ...c, authorBio: val },
+          ),
+      });
+    };
+
+    bindFaceTextBlock('back-headline', cover.backHeadline || project.title, cover.accentColor);
+    bindFaceTextBlock('back-blurb', cover.backBlurb || 'Double-click to edit back cover blurb', cover.textColor);
+    bindFaceTextBlock('author-bio', cover.authorBio || 'Double-click to add author bio', cover.textColor);
     return back;
   };
 
   const buildSpineFace = (): HTMLElement => {
-    const spineW = Math.max(38, Math.round(spineInches * 64));
+    const spineW = Math.max(44, Math.round(spineInches * 64));
     const isWrapMulti = coverWrapMode === 'full-wrap' || coverWrapMode === 'dust-jacket';
-    const spine = el(
-      'div',
-      {
-        className: `bv-cover-spine${isWrapMulti && activeTargetFace() === 'spine' ? ' bv-cover-face-active' : ''}`,
-        style: {
-          width: `${spineW}px`,
-          height: `${frontH}px`,
-          background: cover.spineBackgroundColor || cover.backgroundColor,
-          color: cover.accentColor,
-          fontFamily: fontCss,
-        },
-        on: {
-          pointerdown: (e) => {
-            const tgt = e.target as HTMLElement;
-            if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.bv-cover-editable-block') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
-            activeEditFace = 'spine';
-          },
+    const spine = el('div', {
+      className: `bv-cover-spine bv-cover-board-face${isWrapMulti && activeTargetFace() === 'spine' ? ' bv-cover-face-active' : ''}`,
+      style: {
+        width: `${spineW}px`,
+        height: `${frontH}px`,
+        color: cover.accentColor,
+        fontFamily: fontCss,
+      },
+      on: {
+        pointerdown: (e) => {
+          const tgt = e.target as HTMLElement;
+          if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
+          activeEditFace = 'spine';
         },
       },
-      el('span', {
-        className: `bv-cover-editable-block${activeFaceElementKey === 'spine-title' ? ' is-selected' : ''}`,
+    });
+    appendFaceBackdropLayers(spine, 'spine');
+    const faceTools = renderFaceLayers(spine, 'spine');
+    const spCfg = cover.faceElements?.['spine-title'];
+    if (spCfg && spCfg.visible !== false) {
+      const spKey = 'face-block:spine-title';
+      const isSelected = selectedLayerKeys.has(spKey) || (activeSelectionKind === 'face-block' && activeFaceElementKey === 'spine-title');
+      const spineTxt = el('span', {
+        className: `bv-cover-drag-item${isSelected ? ' is-selected' : ''}`,
+        attrs: { 'data-layer-key': spKey },
         text: `${cover.spineTitle || project.title}  —  ${penName}`,
-        on: {
-          click: (e) => {
-            e.stopPropagation();
-            clearCoverSelection();
-            activeEditFace = 'spine';
-            activeFaceElementKey = 'spine-title';
-            activeInspectorTab = 'properties';
-            renderCoverStudio(container, actions);
-          },
+        style: {
+          left: `${spCfg.xPct}%`,
+          top: `${spCfg.yPct}%`,
+          color: spCfg.color || cover.accentColor,
+          fontSize: `${spCfg.fontSize}px`,
+          opacity: String(spCfg.opacity ?? 1),
+          writingMode: 'vertical-rl',
+          textOrientation: 'mixed',
+          whiteSpace: 'nowrap',
+          maxWidth: 'none',
+          zIndex: String(10 + (spCfg.zIndex ?? 10)),
         },
-      }),
-    );
-    renderFaceLayers(spine, 'spine');
+      });
+      faceTools.bindCanvaBoardDrag(
+        spineTxt,
+        spKey,
+        spCfg.locked,
+        () => spCfg.rotationDeg ?? 0,
+        () => [false, false],
+        (additive) => {
+          setSingleSelection(cover, 'face-block', 'spine-title', additive);
+          activeInspectorTab = 'properties';
+        },
+        (nx, ny) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), 'spine-title': { ...c.faceElements!['spine-title']!, xPct: nx, yPct: ny } },
+          })),
+      );
+      attachContextMenu(spineTxt, () => buildUniversalSelectionMenu('face-block', 'spine-title'));
+      spine.appendChild(spineTxt);
+    }
     return spine;
   };
 
@@ -3222,70 +3624,86 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     const flap = el(
       'div',
       {
-        className: `bv-cover-flap${isWrapMulti && activeTargetFace() === side ? ' bv-cover-face-active' : ''}`,
+        className: `bv-cover-flap bv-cover-board-face${isWrapMulti && activeTargetFace() === side ? ' bv-cover-face-active' : ''}`,
         style: {
           position: 'relative',
           width: `${Math.round(frontW * 0.44)}px`,
           height: `${frontH}px`,
-          background: cover.backBackgroundColor || cover.backgroundColor,
           color: cover.textColor,
           fontFamily: fontCss,
         },
         on: {
           pointerdown: (e) => {
             const tgt = e.target as HTMLElement;
-            if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.bv-cover-editable-block') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
+            if (tgt.closest('.bv-cover-drag-item') || tgt.closest('.qv-cover-handle') || tgt.closest('.qv-cover-pin')) return;
             activeEditFace = side;
           },
         },
       },
-      el('span', { className: 'bv-mono-tag', text: side === 'front-flap' ? 'FRONT FLAP' : 'BACK FLAP', style: { color: cover.accentColor } }),
-      el('p', {
-        className: `bv-cover-editable-block${activeFaceElementKey === side ? ' is-selected' : ''}`,
-        text: (side === 'front-flap' ? cover.frontFlapText : cover.backFlapText) || `Click to edit ${side === 'front-flap' ? 'front flap' : 'back flap'} copy…`,
-        style: { fontSize: '11.5px', lineHeight: '1.55', opacity: '0.88' },
-        on: {
-          click: (e) => {
-            e.stopPropagation();
-            clearCoverSelection();
-            activeEditFace = side;
-            activeFaceElementKey = side;
-            activeInspectorTab = 'properties';
-            renderCoverStudio(container, actions);
-          },
-        },
-      }),
+      el('span', { className: 'bv-mono-tag', text: side === 'front-flap' ? 'FRONT FLAP' : 'BACK FLAP', style: { color: cover.accentColor, position: 'relative', zIndex: '3' } }),
     );
-    renderFaceLayers(flap, side);
+    appendFaceBackdropLayers(flap, side);
+    const faceTools = renderFaceLayers(flap, side);
+    const cfg = cover.faceElements?.[side];
+    if (cfg) {
+      createPositionedTextNode(flap, faceTools, {
+        selKind: 'face-block',
+        selKey: side,
+        placement: cfg,
+        text: (side === 'front-flap' ? cover.frontFlapText : cover.backFlapText) || 'Double-click to edit flap copy',
+        defaultWidthPct: 80,
+        defaultColor: cover.textColor,
+        onCommitPos: (nx, ny) =>
+          mutateCover(actions, (c) => ({
+            ...c,
+            faceElements: { ...(c.faceElements ?? {}), [side]: { ...c.faceElements![side]!, xPct: nx, yPct: ny } },
+          })),
+        onDblClickEdit: (val) =>
+          mutateCover(actions, (c) => (side === 'front-flap' ? { ...c, frontFlapText: val } : { ...c, backFlapText: val })),
+      });
+    }
     return flap;
   };
 
   const wrap = el('div', {
     className: 'bv-cover-wrap',
     style: {
+      position: 'relative',
       transform: `translate(${Math.round(studioPanX)}px, ${Math.round(studioPanY)}px) scale(${studioZoom})`,
       transformOrigin: 'top center',
     },
   });
+  wrapRef.el = wrap;
   wrap.style.setProperty('--qv-inv-zoom', String(Number((1 / Math.max(0.1, studioZoom)).toFixed(3))));
 
-  if (coverWrapMode === 'front') {
-    wrap.appendChild(buildFrontFace());
-  } else if (coverWrapMode === 'back') {
-    wrap.appendChild(buildBackFace());
-  } else if (coverWrapMode === 'spine') {
-    wrap.appendChild(buildSpineFace());
-  } else if (coverWrapMode === 'full-wrap') {
-    wrap.append(buildBackFace(), buildSpineFace(), buildFrontFace());
-  } else {
+  if (cover.bgImageSpanWrap && cover.backgroundImageDataUrl && (coverWrapMode === 'full-wrap' || coverWrapMode === 'dust-jacket')) {
+    const bd = resolveFaceBackdrop(cover, 'front');
     wrap.append(
-      buildFlapFace('back-flap'),
-      buildBackFace(),
-      buildSpineFace(),
-      buildFrontFace(),
-      buildFlapFace('front-flap'),
+      el('img', {
+        className: 'bv-cover-bg-img',
+        attrs: { src: cover.backgroundImageDataUrl, alt: 'Full wrap cover photo', draggable: 'false' },
+        style: {
+          position: 'absolute',
+          inset: '0',
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          pointerEvents: 'none',
+          filter: `brightness(${bd.brightnessPct}%) contrast(${bd.contrastPct}%) saturate(${bd.saturationPct}%) blur(${bd.blurPx}px)`,
+        },
+      }),
+      el('div', {
+        className: 'bv-cover-bg-dim',
+        style: { position: 'absolute', inset: '0', background: bd.baseColor, opacity: String(bd.overlayOpacity), pointerEvents: 'none' },
+      }),
     );
   }
+
+  if (coverWrapMode === 'front') wrap.appendChild(buildFrontFace());
+  else if (coverWrapMode === 'back') wrap.appendChild(buildBackFace());
+  else if (coverWrapMode === 'spine') wrap.appendChild(buildSpineFace());
+  else if (coverWrapMode === 'full-wrap') wrap.append(buildBackFace(), buildSpineFace(), buildFrontFace());
+  else wrap.append(buildFlapFace('back-flap'), buildBackFace(), buildSpineFace(), buildFrontFace(), buildFlapFace('front-flap'));
 
   const syncZoomUiState = () => {
     wrap.style.transform = `translate(${Math.round(studioPanX)}px, ${Math.round(studioPanY)}px) scale(${studioZoom})`;
@@ -3295,11 +3713,11 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     if (readoutBtn) readoutBtn.textContent = pctText;
     const zoomSel = container.querySelector<HTMLSelectElement>('[data-cover-zoom-select="1"]');
     if (zoomSel) {
-      const matchedPreset = COVER_ZOOM_PRESETS.find((preset) => Math.abs(preset - studioZoom) < 0.005);
+      const matched = COVER_ZOOM_PRESETS.find((p) => Math.abs(p - studioZoom) < 0.005);
       const customOpt = zoomSel.querySelector<HTMLOptionElement>('option[value="custom"]');
-      if (matchedPreset !== undefined) {
+      if (matched !== undefined) {
         if (customOpt) customOpt.hidden = true;
-        zoomSel.value = String(matchedPreset);
+        zoomSel.value = String(matched);
       } else {
         if (customOpt) {
           customOpt.textContent = pctText;
@@ -3309,18 +3727,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       }
     }
     const statusZoom = stageWrap.querySelector('.qv-studio-status-strip .bv-mono-tag');
-    if (statusZoom) {
-      statusZoom.textContent = `Trim ${trim.label} | Spine ${spineInches}" | Zoom ${pctText}`;
-    }
+    if (statusZoom) statusZoom.textContent = `Trim ${trim.label} | Spine ${spineInches}" | Zoom ${pctText}`;
   };
 
   const applyStudioZoom = (nextZoom: number, anchorClientX?: number, anchorClientY?: number) => {
     const rect = stageScroll.getBoundingClientRect();
     const padTop = Number.parseFloat(getComputedStyle(stageScroll).paddingTop || '36') || 36;
-    const defaultAnchorX = rect.width > 0 ? rect.left + rect.width / 2 : undefined;
-    const defaultAnchorY = rect.height > 0 ? rect.top + rect.height / 2 : undefined;
-    const ax = typeof anchorClientX === 'number' ? anchorClientX : defaultAnchorX;
-    const ay = typeof anchorClientY === 'number' ? anchorClientY : defaultAnchorY;
+    const ax = typeof anchorClientX === 'number' ? anchorClientX : rect.left + rect.width / 2;
+    const ay = typeof anchorClientY === 'number' ? anchorClientY : rect.top + rect.height / 2;
     const result = computeCursorAnchoredZoom({
       currentZoom: studioZoom,
       nextZoom,
@@ -3348,31 +3762,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   };
 
   const fitCoverArtwork = () => {
-    const faceLayerBoxes = [
-      ...(cover.shapeLayers ?? []).map((s) => ({ x: s.xPct, y: s.yPct, w: s.widthPct, h: s.heightPct })),
-      ...(cover.graphicLayers ?? []).map((g) => ({ x: g.xPct, y: g.yPct, w: g.widthPct, h: g.widthPct })),
-      ...(cover.textLayers ?? []).map((t) => ({ x: t.xPct, y: t.yPct, w: 28, h: Math.max(8, t.fontSize * 0.45) })),
-    ];
-    if (faceLayerBoxes.length === 0) {
-      fitCoverArtboard();
-      return;
-    }
-    let minX = 100;
-    let minY = 100;
-    let maxX = 0;
-    let maxY = 0;
-    for (const box of faceLayerBoxes) {
-      minX = Math.min(minX, Math.max(0, box.x - box.w / 2));
-      minY = Math.min(minY, Math.max(0, box.y - box.h / 2));
-      maxX = Math.max(maxX, Math.min(100, box.x + box.w / 2));
-      maxY = Math.max(maxY, Math.min(100, box.y + box.h / 2));
-    }
-    const artW = Math.max(frontW * 0.25, ((maxX - minX) / 100) * frontW);
-    const artH = Math.max(frontH * 0.25, ((maxY - minY) / 100) * frontH);
-    studioZoom = computeFitZoom(stageScroll.clientWidth || 640, stageScroll.clientHeight || 620, artW, artH, 96);
-    studioPanX = 0;
-    studioPanY = 0;
-    syncZoomUiState();
+    fitCoverArtboard();
   };
 
   const resetCoverView = () => {
@@ -3382,17 +3772,9 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     syncZoomUiState();
   };
 
-  zoomNavController = {
-    applyZoom: applyStudioZoom,
-    fitArtboard: fitCoverArtboard,
-    fitArtwork: fitCoverArtwork,
-    resetView: resetCoverView,
-  };
+  zoomNavController = { applyZoom: applyStudioZoom, fitArtboard: fitCoverArtboard, fitArtwork: fitCoverArtwork, resetView: resetCoverView };
 
-  // Trackpad pinch (ctrlKey=true), Ctrl/Cmd + Wheel zoom, and two-finger pan
-  if (activeCoverWheelHandler) {
-    window.removeEventListener('wheel', activeCoverWheelHandler);
-  }
+  if (activeCoverWheelHandler) window.removeEventListener('wheel', activeCoverWheelHandler);
   activeCoverWheelHandler = (e: WheelEvent) => {
     if (!document.body.contains(stageScroll)) {
       window.removeEventListener('wheel', activeCoverWheelHandler!);
@@ -3423,27 +3805,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   };
   window.addEventListener('wheel', activeCoverWheelHandler, { passive: false });
 
-  let gestureBaseZoom = studioZoom;
-  stageScroll.addEventListener(
-    'gesturestart' as keyof HTMLElementEventMap,
-    ((e: Event & { scale?: number }) => {
-      e.preventDefault();
-      gestureBaseZoom = studioZoom;
-    }) as EventListener,
-    { passive: false },
-  );
-  stageScroll.addEventListener(
-    'gesturechange' as keyof HTMLElementEventMap,
-    ((e: Event & { scale?: number; clientX?: number; clientY?: number }) => {
-      e.preventDefault();
-      if (typeof e.scale === 'number' && Number.isFinite(e.scale) && e.scale > 0) {
-        applyStudioZoom(gestureBaseZoom * e.scale, e.clientX, e.clientY);
-      }
-    }) as EventListener,
-    { passive: false },
-  );
-
-  // Panning (Space+Drag or Middle-Mouse) and Empty-Stage Marquee Box Multi-Select
+  // Panning (Space+Drag or Middle-Mouse) and Canva-style Live Marquee Multi-Select Box
   let spaceHeld = false;
   let lastContextClientX: number | undefined;
   let lastContextClientY: number | undefined;
@@ -3486,87 +3848,149 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     if (
       e.button === 0 &&
       !target.closest('.bv-cover-drag-item') &&
-      !target.closest('.bv-cover-editable-block') &&
+      !target.closest('.qv-cover-handle') &&
       !target.closest('.qv-inline-text-editor') &&
       !target.closest('.qv-cover-pin')
     ) {
+      e.preventDefault();
       const startX = e.clientX;
       const startY = e.clientY;
       const box = el('div', { className: 'qv-marquee-rect' });
       let started = false;
+      const syncPreviewHits = (cx: number, cy: number, commitSelection: boolean, additive: boolean) => {
+        const mL = Math.min(startX, cx);
+        const mT = Math.min(startY, cy);
+        const mR = Math.max(startX, cx);
+        const mB = Math.max(startY, cy);
+        if (commitSelection && !additive) selectedLayerKeys.clear();
+        wrap.querySelectorAll<HTMLElement>('[data-layer-key]').forEach((itemEl) => {
+          const r = itemEl.getBoundingClientRect();
+          const hits = !(r.right < mL || r.left > mR || r.bottom < mT || r.top > mB);
+          itemEl.classList.toggle('is-marquee-preview', hits);
+          if (commitSelection && hits) {
+            const lk = itemEl.dataset.layerKey!;
+            selectedLayerKeys.add(lk);
+            const [rawKind, rawId] = lk.split(':');
+            if (rawKind === 'element') {
+              activeSelectionKind = 'element';
+              activeElementKey = rawId as CoverElementKey;
+              activeFaceElementKey = '';
+              activeLayerId = '';
+            } else if (rawKind === 'face-block') {
+              activeSelectionKind = 'face-block';
+              activeFaceElementKey = rawId as CoverFaceBlockKey;
+              activeLayerId = '';
+            } else if (rawKind === 'barcode') {
+              activeSelectionKind = 'barcode';
+              activeLayerId = 'main';
+              activeFaceElementKey = '';
+            } else if (rawKind === 'shape' || rawKind === 'graphic' || rawKind === 'text' || rawKind === 'path') {
+              activeSelectionKind = rawKind;
+              activeLayerId = rawId;
+              activeFaceElementKey = '';
+            }
+          }
+        });
+      };
+
       const onMove = (mv: PointerEvent) => {
-        if (!started && Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+        if (!started && Math.hypot(mv.clientX - startX, mv.clientY - startY) < 4) return;
         if (!started) {
           started = true;
           document.body.appendChild(box);
         }
         const left = Math.min(startX, mv.clientX);
         const top = Math.min(startY, mv.clientY);
-        const w = Math.abs(mv.clientX - startX);
-        const h = Math.abs(mv.clientY - startY);
         box.style.left = `${left}px`;
         box.style.top = `${top}px`;
-        box.style.width = `${w}px`;
-        box.style.height = `${h}px`;
+        box.style.width = `${Math.abs(mv.clientX - startX)}px`;
+        box.style.height = `${Math.abs(mv.clientY - startY)}px`;
+        syncPreviewHits(mv.clientX, mv.clientY, false, mv.shiftKey);
       };
-      const onUp = (up: PointerEvent) => {
+
+      const finishMarquee = (up?: PointerEvent) => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        if (started) {
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('blur', onCancel);
+        if (started && up) {
           box.remove();
-          const mLeft = Math.min(startX, up.clientX);
-          const mTop = Math.min(startY, up.clientY);
-          const mRight = Math.max(startX, up.clientX);
-          const mBottom = Math.max(startY, up.clientY);
-          if (!up.shiftKey) selectedLayerKeys.clear();
-          wrap.querySelectorAll<HTMLElement>('[data-layer-key]').forEach((itemEl) => {
-            const r = itemEl.getBoundingClientRect();
-            const hits = !(r.right < mLeft || r.left > mRight || r.bottom < mTop || r.top > mBottom);
-            const lk = itemEl.dataset.layerKey;
-            if (hits && lk) {
-              selectedLayerKeys.add(lk);
-              const [kind, id] = lk.split(':') as ['shape' | 'graphic' | 'text', string];
-              activeSelectionKind = kind;
-              activeLayerId = id;
-            }
-          });
+          if (!up.shiftKey) {
+            activeSelectionKind = 'none';
+            activeLayerId = '';
+            activeFaceElementKey = '';
+          }
+          syncPreviewHits(up.clientX, up.clientY, true, up.shiftKey);
           renderCoverStudio(container, actions);
         } else {
-          clearCoverSelection();
-          renderCoverStudio(container, actions);
+          box.remove();
+          wrap.querySelectorAll('.is-marquee-preview').forEach((n) => n.classList.remove('is-marquee-preview'));
+          if (hasSelection) {
+            clearCoverSelection();
+            renderCoverStudio(container, actions);
+          }
         }
       };
+      const onUp = (up: PointerEvent) => finishMarquee(up);
+      const onCancel = () => finishMarquee();
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('blur', onCancel);
     }
   });
 
-  // Contextual Floating Action Bar
-  const selectedKeysCount = getSelectedLayersList().length;
+  // --- Icon-Only Selection Tools Bar (Disabled unless an element is selected!) ---
+  const selIconBtn = (ic: IconName, label: string, tip: string, onClick: () => void, enabled = hasSelection) =>
+    el(
+      'button',
+      {
+        className: 'bv-btn bv-btn-icon qv-sel-icon-btn',
+        attrs: { type: 'button', 'aria-label': label, disabled: enabled ? undefined : true },
+        tooltip: { title: label, short: tip },
+        on: { click: onClick },
+      },
+      icon(ic, 14),
+    );
+
+  const canDuplicate =
+    hasSelection &&
+    selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:'));
+  const canFlip =
+    hasSelection && selectedKeysList.some((k) => k.startsWith('shape:') || k.startsWith('graphic:'));
+  const canGroup =
+    selectedKeysList.filter((k) => k.startsWith('shape:') || k.startsWith('graphic:') || k.startsWith('text:')).length >= 2;
+
   const contextualStrip = el(
     'div',
     { className: 'qv-contextual-strip' },
-    el('span', { className: 'bv-mono-tag', text: selectedKeysCount > 1 ? `${selectedKeysCount} Selected` : 'Selection Tools' }),
-    el('button', { className: 'bv-mini-btn', text: 'Duplicate', attrs: { type: 'button', title: 'Ctrl+D' }, on: { click: duplicateSelectedLayers } }),
-    el('button', { className: 'bv-mini-btn', text: 'Align L', attrs: { type: 'button' }, on: { click: () => applyAlignToSelected('left') } }),
-    el('button', { className: 'bv-mini-btn', text: 'Center X', attrs: { type: 'button' }, on: { click: () => applyAlignToSelected('center-x') } }),
-    el('button', { className: 'bv-mini-btn', text: 'Align R', attrs: { type: 'button' }, on: { click: () => applyAlignToSelected('right') } }),
-    el('button', { className: 'bv-mini-btn', text: 'Middle Y', attrs: { type: 'button' }, on: { click: () => applyAlignToSelected('middle-y') } }),
-    el('button', { className: 'bv-mini-btn', text: 'Tidy', attrs: { type: 'button' }, on: { click: () => applyAlignToSelected('tidy') } }),
-    el('button', { className: 'bv-mini-btn', text: 'Group', attrs: { type: 'button', title: 'Ctrl+G' }, on: { click: () => groupSelectedLayers(false) } }),
-    el('button', { className: 'bv-mini-btn', text: 'Ungroup', attrs: { type: 'button', title: 'Ctrl+Shift+G' }, on: { click: () => groupSelectedLayers(true) } }),
-    el('button', { className: 'bv-mini-btn', text: 'Forward', attrs: { type: 'button', title: ']' }, on: { click: () => activeLayerId && activeSelectionKind !== 'none' && activeSelectionKind !== 'element' && bumpLayerZ(activeSelectionKind, activeLayerId, 1) } }),
-    el('button', { className: 'bv-mini-btn', text: 'Back', attrs: { type: 'button', title: '[' }, on: { click: () => activeLayerId && activeSelectionKind !== 'none' && activeSelectionKind !== 'element' && bumpLayerZ(activeSelectionKind, activeLayerId, -1) } }),
-    el('button', { className: 'bv-mini-btn', text: 'Delete', attrs: { type: 'button', title: 'Delete' }, on: { click: deleteSelectedLayers } }),
+    el('span', {
+      className: 'bv-mono-tag',
+      text: hasSelection ? (selectedKeysList.length > 1 ? `${selectedKeysList.length} Selected` : 'Selection') : 'No Selection',
+    }),
+    selIconBtn('copy-layer', 'Duplicate', 'Duplicate selected layer (Ctrl+D)', duplicateSelectedLayers, canDuplicate),
+    selIconBtn('align-left', 'Align Left', 'Align selection left', () => applyAlignToSelected('left')),
+    selIconBtn('align-center', 'Center Horizontally', 'Center selection horizontally', () => applyAlignToSelected('center-x')),
+    selIconBtn('align-right', 'Align Right', 'Align selection right', () => applyAlignToSelected('right')),
+    selIconBtn('align-top', 'Align Top', 'Align selection top', () => applyAlignToSelected('top')),
+    selIconBtn('align-middle', 'Middle Vertically', 'Center selection vertically', () => applyAlignToSelected('middle-y')),
+    selIconBtn('align-bottom', 'Align Bottom', 'Align selection bottom', () => applyAlignToSelected('bottom')),
+    selIconBtn('distribute-v', 'Tidy Stack', 'Distribute selected layers evenly vertically', () => applyAlignToSelected('tidy'), selectedKeysList.length >= 2),
+    selIconBtn('flip-h', 'Flip Horizontal', 'Mirror graphic or shape horizontally', () => flipSelected('h'), canFlip),
+    selIconBtn('flip-v', 'Flip Vertical', 'Mirror graphic or shape vertically', () => flipSelected('v'), canFlip),
+    selIconBtn('bring-to-front', 'Bring to Front', 'Move selection above all layers', () => bumpAnyZ(selectedKeysList, 'front')),
+    selIconBtn('bring-front', 'Bring Forward', 'Move selection forward one step (])', () => bumpAnyZ(selectedKeysList, 'forward')),
+    selIconBtn('send-back', 'Send Backward', 'Send selection backward one step ([)', () => bumpAnyZ(selectedKeysList, 'backward')),
+    selIconBtn('send-to-back', 'Send to Back', 'Send selection behind all layers', () => bumpAnyZ(selectedKeysList, 'back')),
+    selIconBtn('group', 'Group Layers', 'Group selected layers (Ctrl+G)', () => groupSelectedLayers(false), canGroup),
+    selIconBtn('ungroup', 'Ungroup Layers', 'Ungroup selected layers (Ctrl+Shift+G)', () => groupSelectedLayers(true), hasSelection),
+    selIconBtn('lock', 'Lock / Unlock', 'Toggle position lock on selected element', toggleLockOnSelected),
+    selIconBtn('trash', 'Delete / Hide', 'Remove custom layer or hide core field (Delete)', deleteSelectedLayers),
   );
 
-  // Scoped keyboard shortcuts for Cover Studio (cleaned cleanly across renders)
-  if (activeCoverKeyHandler) {
-    window.removeEventListener('keydown', activeCoverKeyHandler);
-  }
-  if (activeCoverKeyUpHandler) {
-    window.removeEventListener('keyup', activeCoverKeyUpHandler);
-  }
+  // Keyboard shortcuts
+  if (activeCoverKeyHandler) window.removeEventListener('keydown', activeCoverKeyHandler);
+  if (activeCoverKeyUpHandler) window.removeEventListener('keyup', activeCoverKeyUpHandler);
   activeCoverKeyUpHandler = (e: KeyboardEvent) => {
     if (e.code === 'Space') spaceHeld = false;
   };
@@ -3579,25 +4003,21 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       return;
     }
     const ae = document.activeElement as HTMLElement | null;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
-      return;
-    }
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
     if (e.code === 'Space') {
       spaceHeld = true;
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+    if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal')) {
       e.preventDefault();
       applyStudioZoom(studioZoom * 1.15);
-    } else if (mod && (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+    } else if (mod && (e.key === '-' || e.key === '_' || e.code === 'Minus')) {
       e.preventDefault();
       applyStudioZoom(studioZoom / 1.15);
-    } else if (mod && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+    } else if (mod && e.key === '0') {
       e.preventDefault();
-      studioPanX = 0;
-      studioPanY = 0;
-      applyStudioZoom(1);
+      resetCoverView();
     } else if (mod && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       duplicateSelectedLayers();
@@ -3614,21 +4034,25 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     } else if (mod && e.key.toLowerCase() === 'g') {
       e.preventDefault();
       groupSelectedLayers(e.shiftKey);
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && activeSelectionKind !== 'none' && activeSelectionKind !== 'element') {
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection) {
       e.preventDefault();
       deleteSelectedLayers();
-    } else if (e.key === ']' && activeSelectionKind !== 'none' && activeSelectionKind !== 'element' && activeLayerId) {
+    } else if (e.key === ']' && hasSelection) {
       e.preventDefault();
-      bumpLayerZ(activeSelectionKind, activeLayerId, mod ? 10 : 1);
-    } else if (e.key === '[' && activeSelectionKind !== 'none' && activeSelectionKind !== 'element' && activeLayerId) {
+      bumpAnyZ(selectedKeysList, mod ? 'front' : 'forward');
+    } else if (e.key === '[' && hasSelection) {
       e.preventDefault();
-      bumpLayerZ(activeSelectionKind, activeLayerId, mod ? -10 : -1);
-    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      bumpAnyZ(selectedKeysList, mod ? 'back' : 'backward');
+    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && hasSelection) {
       e.preventDefault();
-      const step = e.shiftKey ? 2 : 0.25;
-      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
-      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-      nudgeSelectedLayers(dx, dy);
+      const step = e.shiftKey ? 2 : 0.4;
+      nudgeSelectedLayers(
+        e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0,
+        e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0,
+      );
+    } else if (e.key === 'Escape' && hasSelection) {
+      clearCoverSelection();
+      renderCoverStudio(container, actions);
     }
   };
   window.addEventListener('keydown', activeCoverKeyHandler);
@@ -3638,60 +4062,18 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     {
       heading: 'View & Navigation',
       items: [
-        {
-          label: 'Zoom In',
-          icon: 'zoom-in',
-          onSelect: () => applyStudioZoom(studioZoom * 1.25, lastContextClientX, lastContextClientY),
-        },
-        {
-          label: 'Zoom Out',
-          icon: 'zoom-out',
-          onSelect: () => applyStudioZoom(studioZoom / 1.25, lastContextClientX, lastContextClientY),
-        },
-        {
-          label: 'Fit Artboard to Window',
-          onSelect: () => fitCoverArtboard(),
-        },
-        {
-          label: 'Fit Artwork to Window',
-          onSelect: () => fitCoverArtwork(),
-        },
-        {
-          label: 'Actual Size (100%)',
-          onSelect: () => applyStudioZoom(1, lastContextClientX, lastContextClientY),
-        },
-        {
-          label: 'Reset View',
-          onSelect: () => resetCoverView(),
-        },
+        { label: 'Zoom In', icon: 'zoom-in', onSelect: () => applyStudioZoom(studioZoom * 1.25, lastContextClientX, lastContextClientY) },
+        { label: 'Zoom Out', icon: 'zoom-out', onSelect: () => applyStudioZoom(studioZoom / 1.25, lastContextClientX, lastContextClientY) },
+        { label: 'Fit Artboard to Window', onSelect: () => fitCoverArtboard() },
+        { label: 'Actual Size (100%)', onSelect: () => resetCoverView() },
       ],
     },
     {
       heading: 'Cover Canvas',
       items: [
-        {
-          label: showGridOverlay ? 'Hide Grid Overlay' : 'Show Grid Overlay',
-          icon: 'grid-snap',
-          checked: showGridOverlay,
-          onSelect: () => mutateCover(actions, (c) => ({ ...c, showGrid: !showGridOverlay }), true, false),
-        },
-        {
-          label: snapGridEnabled ? 'Disable Snap to Grid' : 'Enable Snap to Grid',
-          icon: 'magnet',
-          checked: snapGridEnabled,
-          onSelect: () => mutateCover(actions, (c) => ({ ...c, snapToGrid: !snapGridEnabled }), true, false),
-        },
-        {
-          label: showBleedGuides ? 'Hide Print Safe Guides' : 'Show Print Safe Guides',
-          icon: 'guides',
-          checked: showBleedGuides,
-          onSelect: () => mutateCover(actions, (c) => ({ ...c, showGuides: !showBleedGuides }), true, false),
-        },
-        {
-          label: 'Export Front Cover PNG',
-          icon: 'download',
-          onSelect: () => void actions.exportCoverPng(),
-        },
+        { label: showGridOverlay ? 'Hide Grid Overlay' : 'Show Grid Overlay', icon: 'grid-snap', checked: showGridOverlay, onSelect: () => mutateCover(actions, (c) => ({ ...c, showGrid: !showGridOverlay }), true, false) },
+        { label: snapGridEnabled ? 'Disable Magnetic Snap' : 'Enable Magnetic Snap', icon: 'magnet', checked: snapGridEnabled, onSelect: () => mutateCover(actions, (c) => ({ ...c, snapToGrid: !snapGridEnabled }), true, false) },
+        { label: showBleedGuides ? 'Hide Safe Trim Guides' : 'Show Safe Trim Guides', icon: 'guides', checked: showBleedGuides, onSelect: () => mutateCover(actions, (c) => ({ ...c, showGuides: !showBleedGuides }), true, false) },
       ],
     },
   ]);
@@ -3701,12 +4083,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     'div',
     { className: 'qv-studio-status-strip' },
     el('span', { className: 'bv-mono-tag', text: `Trim ${trim.label} | Spine ${spineInches}" | Zoom ${Math.round(studioZoom * 100)}%` }),
-    el('span', { className: 'bv-mono-tag', text: 'Two-finger pan, Ctrl+Wheel / Pinch zoom, Space+Drag pan, Right-click View' }),
+    el('span', { className: 'bv-mono-tag', text: 'Drag marquee box to multi-select, Space+Drag to pan, Ctrl+Wheel to zoom' }),
   );
   stageWrap.append(contextualStrip, stageScroll, bottomStatusStrip);
 
-  // --- Right Contextual Properties + Layers Panel ---
+  // --- Right Panel: Unified Properties + Draggable Layers for ALL Elements ---
   const rightDock = el('aside', { className: 'qv-studio-right' });
+  const totalLayerCount =
+    5 + textLayers.length + shapeLayers.length + graphicLayers.length + pathLayers.length + 4;
   const rightTabs = el(
     'div',
     { className: 'qv-studio-right-tabs' },
@@ -3723,7 +4107,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
     }),
     el('button', {
       className: `bv-fmt-btn${activeInspectorTab === 'layers' ? ' is-active' : ''}`,
-      text: `Layers (${5 + textLayers.length + shapeLayers.length + graphicLayers.length + pathLayers.length})`,
+      text: `Layers (${totalLayerCount})`,
       attrs: { type: 'button' },
       on: {
         click: () => {
@@ -3737,87 +4121,169 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
   const rightBody = el('div', { className: 'qv-studio-right-body' });
 
   if (activeInspectorTab === 'layers') {
-    type StackLayerItem = {
-      kind: 'graphic' | 'text' | 'path' | 'shape';
+    type UnifiedLayerItem = {
+      key: string;
+      kind: Exclude<SelectionKind, 'none'>;
       id: string;
       label: string;
       badge: string;
+      face: CoverFaceId;
       zIndex: number;
       visible: boolean;
       locked: boolean;
+      removable: boolean;
     };
 
-    const stackItems: StackLayerItem[] = [
+    const allStack: UnifiedLayerItem[] = [
       ...graphicLayers.map((g) => ({
+        key: `graphic:${g.id}`,
         kind: 'graphic' as const,
         id: g.id,
         label: g.name,
         badge: `${g.kind.toUpperCase()} (${g.face})`,
-        zIndex: g.zIndex ?? 0,
+        face: g.face,
+        zIndex: g.zIndex ?? 20,
         visible: g.visible !== false,
         locked: Boolean(g.locked),
+        removable: true,
       })),
       ...textLayers.map((tl) => ({
+        key: `text:${tl.id}`,
         kind: 'text' as const,
         id: tl.id,
         label: tl.text.slice(0, 28) || 'Text Box',
         badge: `TEXT (${tl.face})`,
-        zIndex: tl.zIndex ?? 0,
+        face: tl.face,
+        zIndex: tl.zIndex ?? 20,
         visible: tl.visible !== false,
         locked: Boolean(tl.locked),
+        removable: true,
       })),
       ...pathLayers.map((pl) => ({
+        key: `path:${pl.id}`,
         kind: 'path' as const,
         id: pl.id,
         label: pl.name,
-        badge: `PATH (${pl.face}, ${pl.points.length} pts)`,
-        zIndex: pl.zIndex ?? 0,
+        badge: `PATH (${pl.face})`,
+        face: pl.face,
+        zIndex: pl.zIndex ?? 20,
         visible: pl.visible !== false,
         locked: Boolean(pl.locked),
+        removable: true,
       })),
       ...shapeLayers.map((sh) => ({
+        key: `shape:${sh.id}`,
         kind: 'shape' as const,
         id: sh.id,
         label: sh.name,
         badge: `SHAPE (${sh.face})`,
-        zIndex: sh.zIndex ?? 0,
+        face: sh.face,
+        zIndex: sh.zIndex ?? 20,
         visible: sh.visible !== false,
         locked: Boolean(sh.locked),
+        removable: true,
       })),
+      ...(['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]).map((key, idx) => ({
+        key: `element:${key}`,
+        kind: 'element' as const,
+        id: key,
+        label: key.charAt(0).toUpperCase() + key.slice(1),
+        badge: 'FRONT FIELD',
+        face: 'front' as CoverFaceId,
+        zIndex: cover.elements[key].zIndex ?? 10 + idx,
+        visible: cover.elements[key].visible,
+        locked: Boolean(cover.elements[key].locked),
+        removable: false,
+      })),
+      ...([
+        { fk: 'back-headline' as CoverFaceBlockKey, label: 'Back Headline', face: 'back' as CoverFaceId },
+        { fk: 'back-blurb' as CoverFaceBlockKey, label: 'Back Blurb', face: 'back' as CoverFaceId },
+        { fk: 'author-bio' as CoverFaceBlockKey, label: 'Author Bio', face: 'back' as CoverFaceId },
+        { fk: 'spine-title' as CoverFaceBlockKey, label: 'Spine Title', face: 'spine' as CoverFaceId },
+        ...(coverWrapMode === 'dust-jacket'
+          ? [
+              { fk: 'front-flap' as CoverFaceBlockKey, label: 'Front Flap Copy', face: 'front-flap' as CoverFaceId },
+              { fk: 'back-flap' as CoverFaceBlockKey, label: 'Back Flap Copy', face: 'back-flap' as CoverFaceId },
+            ]
+          : []),
+      ]).map((b, idx) => {
+        const cfg = cover.faceElements?.[b.fk];
+        return {
+          key: `face-block:${b.fk}`,
+          kind: 'face-block' as const,
+          id: b.fk,
+          label: b.label,
+          badge: b.face.toUpperCase(),
+          face: b.face,
+          zIndex: cfg?.zIndex ?? 10 + idx,
+          visible: cfg?.visible !== false,
+          locked: Boolean(cfg?.locked),
+          removable: false,
+        };
+      }),
+      ...(cover.barcode
+        ? [
+            {
+              key: 'barcode:main',
+              kind: 'barcode' as const,
+              id: 'main',
+              label: `Scanner (${cover.barcode.kind.toUpperCase()})`,
+              badge: cover.barcode.face.toUpperCase(),
+              face: cover.barcode.face,
+              zIndex: cover.barcode.zIndex ?? 15,
+              visible: cover.barcode.visible && cover.showBarcodeBox !== false,
+              locked: Boolean(cover.barcode.locked),
+              removable: false,
+            },
+          ]
+        : []),
     ].sort((a, b) => b.zIndex - a.zIndex);
 
     let draggedStackKey: string | null = null;
-    const stackKey = (item: Pick<StackLayerItem, 'kind' | 'id'>) => `${item.kind}:${item.id}`;
 
-    const applyZStackOrder = (orderedTopToBottom: StackLayerItem[]) => {
+    const applyUnifiedZOrder = (orderedTopToBottom: UnifiedLayerItem[]) => {
       const zByKey = new Map<string, number>();
       const total = orderedTopToBottom.length;
       orderedTopToBottom.forEach((item, idx) => {
-        zByKey.set(stackKey(item), total - 1 - idx);
+        zByKey.set(item.key, total - idx);
       });
-      mutateCover(actions, (c) => ({
-        ...c,
-        graphicLayers: (c.graphicLayers ?? []).map((g) => {
-          const z = zByKey.get(`graphic:${g.id}`);
-          return z !== undefined ? { ...g, zIndex: z } : g;
-        }),
-        textLayers: (c.textLayers ?? []).map((t) => {
-          const z = zByKey.get(`text:${t.id}`);
-          return z !== undefined ? { ...t, zIndex: z } : t;
-        }),
-        pathLayers: (c.pathLayers ?? []).map((p) => {
-          const z = zByKey.get(`path:${p.id}`);
-          return z !== undefined ? { ...p, zIndex: z } : p;
-        }),
-        shapeLayers: (c.shapeLayers ?? []).map((s) => {
-          const z = zByKey.get(`shape:${s.id}`);
-          return z !== undefined ? { ...s, zIndex: z } : s;
-        }),
-      }));
+      mutateCover(actions, (c) => {
+        const nextElements = { ...c.elements };
+        for (const k of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
+          const z = zByKey.get(`element:${k}`);
+          if (z !== undefined) nextElements[k] = { ...nextElements[k], zIndex: z };
+        }
+        const nextFaces = { ...(c.faceElements ?? {}) };
+        for (const fk of Object.keys(nextFaces) as CoverFaceBlockKey[]) {
+          const z = zByKey.get(`face-block:${fk}`);
+          if (z !== undefined && nextFaces[fk]) nextFaces[fk] = { ...nextFaces[fk]!, zIndex: z };
+        }
+        return {
+          ...c,
+          elements: nextElements,
+          faceElements: nextFaces,
+          barcode: c.barcode && zByKey.has('barcode:main') ? { ...c.barcode, zIndex: zByKey.get('barcode:main') } : c.barcode,
+          graphicLayers: (c.graphicLayers ?? []).map((g) => (zByKey.has(`graphic:${g.id}`) ? { ...g, zIndex: zByKey.get(`graphic:${g.id}`) } : g)),
+          textLayers: (c.textLayers ?? []).map((t) => (zByKey.has(`text:${t.id}`) ? { ...t, zIndex: zByKey.get(`text:${t.id}`) } : t)),
+          pathLayers: (c.pathLayers ?? []).map((p) => (zByKey.has(`path:${p.id}`) ? { ...p, zIndex: zByKey.get(`path:${p.id}`) } : p)),
+          shapeLayers: (c.shapeLayers ?? []).map((s) => (zByKey.has(`shape:${s.id}`) ? { ...s, zIndex: zByKey.get(`shape:${s.id}`) } : s)),
+        };
+      });
     };
 
-    const toggleCustomLayerVis = (item: StackLayerItem) => {
+    const toggleUnifiedVis = (item: UnifiedLayerItem) => {
       mutateCover(actions, (c) => {
+        if (item.kind === 'element') {
+          const k = item.id as CoverElementKey;
+          return { ...c, elements: { ...c.elements, [k]: { ...c.elements[k], visible: !item.visible } } };
+        }
+        if (item.kind === 'face-block') {
+          const fk = item.id as CoverFaceBlockKey;
+          return { ...c, faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, visible: !item.visible } } };
+        }
+        if (item.kind === 'barcode') {
+          return { ...c, showBarcodeBox: !item.visible, barcode: { ...(c.barcode ?? defaultCoverBarcode(project)), visible: !item.visible } };
+        }
         if (item.kind === 'graphic') return { ...c, graphicLayers: (c.graphicLayers ?? []).map((x) => (x.id === item.id ? { ...x, visible: !item.visible } : x)) };
         if (item.kind === 'text') return { ...c, textLayers: (c.textLayers ?? []).map((x) => (x.id === item.id ? { ...x, visible: !item.visible } : x)) };
         if (item.kind === 'path') return { ...c, pathLayers: (c.pathLayers ?? []).map((x) => (x.id === item.id ? { ...x, visible: !item.visible } : x)) };
@@ -3825,8 +4291,19 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
     };
 
-    const toggleCustomLayerLock = (item: StackLayerItem) => {
+    const toggleUnifiedLock = (item: UnifiedLayerItem) => {
       mutateCover(actions, (c) => {
+        if (item.kind === 'element') {
+          const k = item.id as CoverElementKey;
+          return { ...c, elements: { ...c.elements, [k]: { ...c.elements[k], locked: !item.locked } } };
+        }
+        if (item.kind === 'face-block') {
+          const fk = item.id as CoverFaceBlockKey;
+          return { ...c, faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, locked: !item.locked } } };
+        }
+        if (item.kind === 'barcode') {
+          return { ...c, barcode: { ...(c.barcode ?? defaultCoverBarcode(project)), locked: !item.locked } };
+        }
         if (item.kind === 'graphic') return { ...c, graphicLayers: (c.graphicLayers ?? []).map((x) => (x.id === item.id ? { ...x, locked: !item.locked } : x)) };
         if (item.kind === 'text') return { ...c, textLayers: (c.textLayers ?? []).map((x) => (x.id === item.id ? { ...x, locked: !item.locked } : x)) };
         if (item.kind === 'path') return { ...c, pathLayers: (c.pathLayers ?? []).map((x) => (x.id === item.id ? { ...x, locked: !item.locked } : x)) };
@@ -3834,25 +4311,10 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
       });
     };
 
-    const deleteCustomLayer = (item: StackLayerItem) => {
-      if (activeSelectionKind === item.kind && activeLayerId === item.id) {
-        clearCoverSelection();
-      }
-      mutateCover(actions, (c) => {
-        if (item.kind === 'graphic') return { ...c, graphicLayers: (c.graphicLayers ?? []).filter((x) => x.id !== item.id) };
-        if (item.kind === 'text') return { ...c, textLayers: (c.textLayers ?? []).filter((x) => x.id !== item.id) };
-        if (item.kind === 'path') return { ...c, pathLayers: (c.pathLayers ?? []).filter((x) => x.id !== item.id) };
-        return { ...c, shapeLayers: (c.shapeLayers ?? []).filter((x) => x.id !== item.id) };
-      });
-    };
+    rightBody.appendChild(el('span', { className: 'bv-label', text: 'Drag any row up/down to reorder stacking across all cover elements' }));
 
-    if (stackItems.length > 0) {
-      rightBody.appendChild(el('span', { className: 'bv-label', text: 'Drag layers up/down to reorder visual stacking' }));
-    }
-
-    for (const item of stackItems) {
-      const k = stackKey(item);
-      const selected = activeSelectionKind === item.kind && activeLayerId === item.id;
+    for (const item of allStack) {
+      const selected = selectedLayerKeys.has(item.key);
       const row = el(
         'div',
         {
@@ -3864,14 +4326,14 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
               renderCoverStudio(container, actions);
             },
             dragstart: (e) => {
-              draggedStackKey = k;
+              draggedStackKey = item.key;
               if (e.dataTransfer) {
                 e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', k);
+                e.dataTransfer.setData('text/plain', item.key);
               }
             },
             dragover: (e) => {
-              if (!draggedStackKey || draggedStackKey === k) return;
+              if (!draggedStackKey || draggedStackKey === item.key) return;
               e.preventDefault();
               const rect = row.getBoundingClientRect();
               const topHalf = e.clientY < rect.top + rect.height / 2;
@@ -3888,16 +4350,16 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
               row.classList.remove('is-drag-over-top', 'is-drag-over-bottom');
               const srcKey = draggedStackKey || e.dataTransfer?.getData('text/plain') || '';
               draggedStackKey = null;
-              if (!srcKey || srcKey === k) return;
-              const nextOrder = [...stackItems];
-              const fromIdx = nextOrder.findIndex((x) => stackKey(x) === srcKey);
+              if (!srcKey || srcKey === item.key) return;
+              const nextOrder = [...allStack];
+              const fromIdx = nextOrder.findIndex((x) => x.key === srcKey);
               if (fromIdx === -1) return;
               const [moved] = nextOrder.splice(fromIdx, 1);
-              let targetIdx = nextOrder.findIndex((x) => stackKey(x) === k);
+              let targetIdx = nextOrder.findIndex((x) => x.key === item.key);
               if (targetIdx === -1) return;
               if (!insertAbove) targetIdx += 1;
               nextOrder.splice(targetIdx, 0, moved);
-              applyZStackOrder(nextOrder);
+              applyUnifiedZOrder(nextOrder);
             },
             dragend: () => {
               draggedStackKey = null;
@@ -3905,7 +4367,7 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
             },
           },
         },
-        el('span', { className: 'qv-layer-grip', text: '⋮⋮', attrs: { title: 'Drag to reorder layer stacking' } }),
+        el('span', { className: 'qv-layer-grip', text: '⋮⋮' }),
         el(
           'div',
           { style: { minWidth: '0', flex: '1' } },
@@ -3918,848 +4380,559 @@ export function renderCoverStudio(container: HTMLElement, rawActions: AppActions
           el('button', {
             className: 'bv-icon-tiny',
             attrs: { type: 'button', 'aria-label': item.visible ? 'Hide layer' : 'Show layer' },
-            on: { click: (e) => { e.stopPropagation(); toggleCustomLayerVis(item); } },
+            on: { click: (e) => { e.stopPropagation(); toggleUnifiedVis(item); } },
           }, icon(item.visible ? 'eye' : 'eye-off', 13)),
           el('button', {
             className: 'bv-icon-tiny',
             attrs: { type: 'button', 'aria-label': item.locked ? 'Unlock layer' : 'Lock layer' },
-            on: { click: (e) => { e.stopPropagation(); toggleCustomLayerLock(item); } },
+            on: { click: (e) => { e.stopPropagation(); toggleUnifiedLock(item); } },
           }, icon(item.locked ? 'lock' : 'unlock', 13)),
-          el('button', {
-            className: 'bv-icon-tiny',
-            attrs: { type: 'button', 'aria-label': 'Delete layer' },
-            on: { click: (e) => { e.stopPropagation(); deleteCustomLayer(item); } },
-          }, icon('trash', 13)),
+          ...(item.removable
+            ? [
+                el('button', {
+                  className: 'bv-icon-tiny',
+                  attrs: { type: 'button', 'aria-label': 'Delete layer' },
+                  on: {
+                    click: (e) => {
+                      e.stopPropagation();
+                      selectedLayerKeys.clear();
+                      selectedLayerKeys.add(item.key);
+                      deleteSelectedLayers();
+                    },
+                  },
+                }, icon('trash', 13)),
+              ]
+            : []),
         ),
       );
       rightBody.appendChild(row);
     }
-
-    for (const key of ['edition', 'title', 'subtitle', 'author', 'signature'] as CoverElementKey[]) {
-      const elCfg = cover.elements[key];
-      rightBody.appendChild(
-        el(
-          'div',
-          {
-            className: `qv-layer-row${activeSelectionKind === 'element' && activeElementKey === key ? ' is-active' : ''}`,
-            on: {
-              click: () => {
-                setSingleSelection(cover, 'element', key, false);
-                renderCoverStudio(container, actions);
-              },
-            },
-          },
-          el(
-            'div',
-            { style: { minWidth: '0', flex: '1' } },
-            el('div', { text: key.charAt(0).toUpperCase() + key.slice(1), style: { fontWeight: '600', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }),
-            el('span', { className: 'bv-mono-tag', text: 'FRONT FIELD' }),
-          ),
-          el(
-            'div',
-            { style: { display: 'flex', gap: '3px', alignItems: 'center' } },
-            el('button', {
-              className: 'bv-icon-tiny',
-              attrs: { type: 'button', 'aria-label': elCfg.visible ? 'Hide field' : 'Show field' },
-              on: {
-                click: (e) => {
-                  e.stopPropagation();
-                  mutateCover(actions, (c) => ({ ...c, elements: { ...c.elements, [key]: { ...c.elements[key], visible: !c.elements[key].visible } } }));
-                },
-              },
-            }, icon(elCfg.visible ? 'eye' : 'eye-off', 13)),
-            el('button', {
-              className: 'bv-icon-tiny',
-              attrs: { type: 'button', 'aria-label': elCfg.locked ? 'Unlock field' : 'Lock field' },
-              on: {
-                click: (e) => {
-                  e.stopPropagation();
-                  mutateCover(actions, (c) => ({ ...c, elements: { ...c.elements, [key]: { ...c.elements[key], locked: !c.elements[key].locked } } }));
-                },
-              },
-            }, icon(Boolean(elCfg.locked) ? 'lock' : 'unlock', 13)),
-          ),
-        ),
-      );
-    }
   } else {
-    // Properties Inspector tailored to current selection
-    const alignRow = (onAlign: (xPct: number | null, yPct: number | null) => void) =>
+    // --- Detailed Properties Inspector ---
+    const geomRow = (x: number, y: number, w: number | undefined, rot: number | undefined, onPatch: (p: { xPct?: number; yPct?: number; widthPct?: number; rotationDeg?: number }) => void) =>
       el(
         'div',
         { className: 'bv-field' },
-        el('label', { className: 'bv-label', text: 'Quick Align on Face' }),
+        el('label', { className: 'bv-label', text: 'Position, Width & Angle' }),
         el(
           'div',
-          { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
-          el('button', { className: 'bv-mini-btn', text: 'Left', attrs: { type: 'button' }, on: { click: () => onAlign(18, null) } }),
-          el('button', { className: 'bv-mini-btn', text: 'Center X', attrs: { type: 'button' }, on: { click: () => onAlign(50, null) } }),
-          el('button', { className: 'bv-mini-btn', text: 'Right', attrs: { type: 'button' }, on: { click: () => onAlign(82, null) } }),
-          el('button', { className: 'bv-mini-btn', text: 'Center Y', attrs: { type: 'button' }, on: { click: () => onAlign(null, 50) } }),
+          { style: { display: 'grid', gridTemplateColumns: w !== undefined ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: '4px' } },
+          el('input', {
+            className: 'bv-input',
+            attrs: { type: 'number', step: 1, min: 0, max: 100, value: String(Math.round(x)), 'aria-label': 'X Percent' },
+            tooltip: { title: 'X %', short: 'Horizontal center coordinate (%).' },
+            on: { change: (e) => onPatch({ xPct: clamp(Number((e.target as HTMLInputElement).value), 0, 100) }) },
+          }),
+          el('input', {
+            className: 'bv-input',
+            attrs: { type: 'number', step: 1, min: 0, max: 100, value: String(Math.round(y)), 'aria-label': 'Y Percent' },
+            tooltip: { title: 'Y %', short: 'Vertical center coordinate (%).' },
+            on: { change: (e) => onPatch({ yPct: clamp(Number((e.target as HTMLInputElement).value), 0, 100) }) },
+          }),
+          ...(w !== undefined
+            ? [
+                el('input', {
+                  className: 'bv-input',
+                  attrs: { type: 'number', step: 1, min: 6, max: 100, value: String(Math.round(w)), 'aria-label': 'Width Percent' },
+                  tooltip: { title: 'Width %', short: 'Box width relative to face.' },
+                  on: { change: (e) => onPatch({ widthPct: clamp(Number((e.target as HTMLInputElement).value), 6, 100) }) },
+                }),
+              ]
+            : []),
+          el('input', {
+            className: 'bv-input',
+            attrs: { type: 'number', step: 5, min: -180, max: 180, value: String(Math.round(rot ?? 0)), 'aria-label': 'Rotation Degrees' },
+            tooltip: { title: 'Angle (°)', short: 'Rotation angle in degrees.' },
+            on: { change: (e) => onPatch({ rotationDeg: clamp(Number((e.target as HTMLInputElement).value), -180, 180) }) },
+          }),
         ),
       );
 
-    if (selectedTextLayer) {
+    if (activeSelectionKind === 'barcode' && cover.barcode) {
+      const bc = cover.barcode;
+      const bcPatch = (patch: Partial<CoverBarcodeConfig>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, showBarcodeBox: patch.visible ?? bc.visible, barcode: { ...(c.barcode ?? bc), ...patch } }), rerender, pushUndo);
+
+      const kindSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => bcPatch({ kind: kindSel.value as CoverBarcodeKind }) } },
+        el('option', { text: 'ISBN-13 Barcode', attrs: { value: 'isbn-13', selected: bc.kind === 'isbn-13' } }),
+        el('option', { text: 'ISBN-13 + 5-Digit Price', attrs: { value: 'isbn-13-price', selected: bc.kind === 'isbn-13-price' } }),
+        el('option', { text: 'Code-128 Symbology', attrs: { value: 'code-128', selected: bc.kind === 'code-128' } }),
+        el('option', { text: 'QR Matrix Code', attrs: { value: 'qr-code', selected: bc.kind === 'qr-code' } }),
+      );
+      const faceSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => bcPatch({ face: faceSel.value as CoverFaceId }) } },
+        el('option', { text: 'Back Cover', attrs: { value: 'back', selected: bc.face === 'back' } }),
+        el('option', { text: 'Front Cover', attrs: { value: 'front', selected: bc.face === 'front' } }),
+        el('option', { text: 'Spine', attrs: { value: 'spine', selected: bc.face === 'spine' } }),
+      );
+      const codeIn = el('input', {
+        className: 'bv-input',
+        attrs: { type: 'text', value: bc.codeText },
+        on: { change: () => bcPatch({ codeText: codeIn.value }) },
+      });
+      const priceIn = el('input', {
+        className: 'bv-input',
+        attrs: { type: 'text', value: bc.priceAddon || '51999', placeholder: 'e.g. 51999' },
+        on: { change: () => bcPatch({ priceAddon: priceIn.value }) },
+      });
+      const qrIn = el('input', {
+        className: 'bv-input',
+        attrs: { type: 'url', value: bc.qrUrl || '', placeholder: 'https://quillvibe.jhonrey.com' },
+        on: { change: () => bcPatch({ qrUrl: qrIn.value }) },
+      });
+      const topLblIn = el('input', {
+        className: 'bv-input',
+        attrs: { type: 'text', value: bc.labelText || '', placeholder: 'Optional caption above bars' },
+        on: { change: () => bcPatch({ labelText: topLblIn.value }) },
+      });
+      const showDigitsChk = el('input', {
+        className: 'bv-lever',
+        attrs: { type: 'checkbox', role: 'switch', checked: bc.showText },
+        on: { change: () => bcPatch({ showText: showDigitsChk.checked }) },
+      });
+      const transBgChk = el('input', {
+        className: 'bv-lever',
+        attrs: { type: 'checkbox', role: 'switch', checked: Boolean(bc.transparentBg) },
+        on: { change: () => bcPatch({ transparentBg: transBgChk.checked }) },
+      });
+      const barColIn = el('input', {
+        attrs: { type: 'color', value: bc.barColor || '#111111' },
+        on: { change: () => bcPatch({ barColor: barColIn.value }) },
+      });
+      const bgColIn = el('input', {
+        attrs: { type: 'color', value: bc.bgColor || '#ffffff' },
+        on: { change: () => bcPatch({ bgColor: bgColIn.value }) },
+      });
+      const borderColIn = el('input', {
+        attrs: { type: 'color', value: bc.borderColor || '#d4d4d8' },
+        on: { change: () => bcPatch({ borderColor: borderColIn.value }) },
+      });
+
+      rightBody.append(
+        el('span', { className: 'bv-panel-title', text: 'Scanner & Barcode' }),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Code Type' }), kindSel),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Placement Face' }), faceSel),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'ISBN / Code Digits' }), codeIn),
+        ...(bc.kind === 'isbn-13-price' ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: '5-Digit Price Add-On' }), priceIn)] : []),
+        ...(bc.kind === 'qr-code' ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'QR Destination URL / Text' }), qrIn)] : []),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Top Label (Optional)' }), topLblIn),
+        geomRow(bc.xPct, bc.yPct, bc.widthPct, bc.rotationDeg, (p) => bcPatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Height (${bc.heightPct}%)` }), el('input', {
+          attrs: { type: 'range', min: 6, max: 40, step: 1, value: bc.heightPct },
+          on: { change: (e) => bcPatch({ heightPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Ink' }), barColIn),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Plate' }), bgColIn),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Border' }), borderColIn),
+        ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Corner Radius (${bc.cornerRadius ?? 3}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 16, step: 1, value: bc.cornerRadius ?? 3 },
+          on: { change: (e) => bcPatch({ cornerRadius: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Border Width (${bc.borderWidth ?? 0}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 5, step: 0.5, value: bc.borderWidth ?? 0 },
+          on: { change: (e) => bcPatch({ borderWidth: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Padding (${bc.paddingPx ?? 6}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 18, step: 1, value: bc.paddingPx ?? 6 },
+          on: { change: (e) => bcPatch({ paddingPx: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round((bc.opacity ?? 1) * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.1, max: 1, step: 0.05, value: bc.opacity ?? 1 },
+          on: { change: (e) => bcPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('label', { className: 'bv-check-row' }, showDigitsChk, el('span', { text: 'Show Human-Readable Digits' })),
+        el('label', { className: 'bv-check-row' }, transBgChk, el('span', { text: 'Transparent Backing Plate' })),
+      );
+    } else if (selectedTextLayer) {
+      const tPatch = (patch: Partial<CoverTextLayer>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => (l.id === selectedTextLayer.id ? { ...l, ...patch } : l)) }), rerender, pushUndo);
       const txtVal = el('textarea', {
         className: 'bv-textarea',
         attrs: { rows: 2 },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, text: txtVal.value } : l) })) },
+        on: { change: () => tPatch({ text: txtVal.value }) },
       });
       txtVal.value = selectedTextLayer.text;
-
+      const fontSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => tPatch({ fontFamily: fontSel.value || undefined }) } },
+        el('option', { text: 'Cover Default Typeface', attrs: { value: '', selected: !selectedTextLayer.fontFamily } }),
+        ...fontChoices.map((fc) => el('option', { text: fc.label, attrs: { value: fc.id, selected: selectedTextLayer.fontFamily === fc.id } })),
+      );
+      const weightSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => tPatch({ fontWeight: weightSel.value as CoverTextLayer['fontWeight'] }) } },
+        ...(['400', '500', '600', '700'] as const).map((w) => el('option', { text: w === '400' ? 'Regular (400)' : w === '500' ? 'Medium (500)' : w === '600' ? 'Semibold (600)' : 'Bold (700)', attrs: { value: w, selected: selectedTextLayer.fontWeight === w } })),
+      );
+      const alignSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => tPatch({ align: alignSel.value as CoverTextLayer['align'] }) } },
+        ...(['left', 'center', 'right'] as const).map((al) => el('option', { text: al.toUpperCase(), attrs: { value: al, selected: selectedTextLayer.align === al } })),
+      );
+      const decoSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => tPatch({ textDecoration: decoSel.value as 'none' | 'underline' | 'line-through' }) } },
+        el('option', { text: 'None', attrs: { value: 'none', selected: !selectedTextLayer.textDecoration || selectedTextLayer.textDecoration === 'none' } }),
+        el('option', { text: 'Underline', attrs: { value: 'underline', selected: selectedTextLayer.textDecoration === 'underline' } }),
+        el('option', { text: 'Strikethrough', attrs: { value: 'line-through', selected: selectedTextLayer.textDecoration === 'line-through' } }),
+      );
       let sizeLbl: HTMLElement | null = null;
       const sizeRange = el('input', {
-        attrs: { type: 'range', min: 8, max: 64, step: 1, value: selectedTextLayer.fontSize },
+        attrs: { type: 'range', min: 8, max: 68, step: 1, value: selectedTextLayer.fontSize },
         on: {
+          pointerdown: () => recordSliderBaseline(cover),
           input: () => {
             const val = Number(sizeRange.value);
             if (sizeLbl) sizeLbl.textContent = `Font Size (${val}px)`;
             container.querySelectorAll<HTMLElement>(`[data-text-id="${selectedTextLayer.id}"]`).forEach((n) => {
               n.style.fontSize = `${val}px`;
             });
-            mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, fontSize: val } : l) }), false, false);
+            tPatch({ fontSize: val }, false, false);
           },
-          change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, fontSize: Number(sizeRange.value) } : l) }), true),
-        },
-      });
-      const colorIn = el('input', {
-        attrs: { type: 'color', value: selectedTextLayer.color },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, color: colorIn.value } : l) })) },
-      });
-      const upperChk = el('input', {
-        className: 'bv-lever',
-        attrs: { type: 'checkbox', role: 'switch', checked: selectedTextLayer.uppercase },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, uppercase: upperChk.checked } : l) })) },
-      });
-
-      const fontSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: {
-            change: () =>
-              mutateCover(actions, (c) => ({
-                ...c,
-                textLayers: (c.textLayers ?? []).map((l) =>
-                  l.id === selectedTextLayer.id ? { ...l, fontFamily: fontSel.value || undefined } : l,
-                ),
-              })),
+          change: () => {
+            tPatch({ fontSize: Number(sizeRange.value) }, true, false);
+            commitSliderBaseline();
           },
         },
-        el('option', { text: 'Cover Default Typeface', attrs: { value: '', selected: !selectedTextLayer.fontFamily } }),
-        ...fontChoices.map((fc) =>
-          el('option', {
-            text: fc.label,
-            attrs: { value: fc.id, selected: selectedTextLayer.fontFamily === fc.id },
-          }),
-        ),
-      );
-      const italicChk = el('input', {
-        className: 'bv-lever',
-        attrs: { type: 'checkbox', role: 'switch', checked: selectedTextLayer.italic },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              textLayers: (c.textLayers ?? []).map((l) =>
-                l.id === selectedTextLayer.id ? { ...l, italic: italicChk.checked } : l,
-              ),
-            })),
-        },
       });
-      const zRow = el(
-        'div',
-        { style: { display: 'flex', gap: '6px' } },
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Send Back',
-          attrs: { type: 'button' },
-          on: { click: () => bumpLayerZ('text', selectedTextLayer.id, -1) },
-        }),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Bring Forward',
-          attrs: { type: 'button' },
-          on: { click: () => bumpLayerZ('text', selectedTextLayer.id, 1) },
-        }),
-      );
-
-      const bgPillIn = el('input', {
-        attrs: { type: 'color', value: selectedTextLayer.backgroundColor && selectedTextLayer.backgroundColor !== 'transparent' ? selectedTextLayer.backgroundColor : '#11131a' },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, backgroundColor: bgPillIn.value } : l) })) },
-      });
-      const clearBgPillBtn = el('button', {
-        className: 'bv-mini-btn',
-        text: 'Clear Backdrop',
-        attrs: { type: 'button' },
-        on: { click: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, backgroundColor: undefined } : l) })) },
-      });
-      const decoSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, textDecoration: decoSel.value as 'none' | 'underline' | 'line-through' } : l) })) },
-        },
-        el('option', { text: 'None', attrs: { value: 'none', selected: !selectedTextLayer.textDecoration || selectedTextLayer.textDecoration === 'none' } }),
-        el('option', { text: 'Underline', attrs: { value: 'underline', selected: selectedTextLayer.textDecoration === 'underline' } }),
-        el('option', { text: 'Strikethrough', attrs: { value: 'line-through', selected: selectedTextLayer.textDecoration === 'line-through' } }),
-      );
-      const tBlendSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: { change: () => mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).map((l) => l.id === selectedTextLayer.id ? { ...l, blendMode: tBlendSel.value as CoverBlendMode } : l) })) },
-        },
-        ...COVER_BLEND_MODES.map((m) =>
-          el('option', { text: m.label, attrs: { value: m.id, selected: (selectedTextLayer.blendMode || 'normal') === m.id } }),
-        ),
-      );
       rightBody.append(
-        el('span', { className: 'bv-panel-title', text: 'Custom Text Layer' }),
+        el('span', { className: 'bv-panel-title', text: 'Typography Layer' }),
         el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Copy' }), txtVal),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Font' }), fontSel),
+        geomRow(selectedTextLayer.xPct, selectedTextLayer.yPct, selectedTextLayer.widthPct ?? 72, selectedTextLayer.rotationDeg, (p) => tPatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Typeface' }), fontSel),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Weight' }), weightSel),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Align' }), alignSel),
+        ),
         el('div', { className: 'bv-field' }, (sizeLbl = el('label', { className: 'bv-label', text: `Font Size (${selectedTextLayer.fontSize}px)` })), sizeRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Text Color' }), colorIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Text Decoration' }), decoSel),
-        ...(isDesktopProCover ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Blend Mode' }), tBlendSel)] : []),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Backdrop Highlight' }), el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, bgPillIn, clearBgPillBtn)),
-        el('label', { className: 'bv-check-row' }, italicChk, el('span', { text: 'Italic Style' })),
-        el('label', { className: 'bv-check-row' }, upperChk, el('span', { text: 'Uppercase Display' })),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer Order' }), zRow),
-        alignRow((nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            textLayers: (c.textLayers ?? []).map((l) =>
-              l.id === selectedTextLayer.id
-                ? { ...l, xPct: nx ?? l.xPct, yPct: ny ?? l.yPct }
-                : l,
-            ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Tracking (${selectedTextLayer.letterSpacingEm}em)` }), el('input', {
+          attrs: { type: 'range', min: -0.04, max: 0.4, step: 0.02, value: selectedTextLayer.letterSpacingEm },
+          on: { change: (e) => tPatch({ letterSpacingEm: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Line Height (${selectedTextLayer.lineHeight})` }), el('input', {
+          attrs: { type: 'range', min: 0.9, max: 2.2, step: 0.05, value: selectedTextLayer.lineHeight },
+          on: { change: (e) => tPatch({ lineHeight: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Color' }), el('input', { attrs: { type: 'color', value: selectedTextLayer.color }, on: { change: (e) => tPatch({ color: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Outline' }), el('input', { attrs: { type: 'color', value: selectedTextLayer.strokeColor || '#000000' }, on: { change: (e) => tPatch({ strokeColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Shadow' }), el('input', { attrs: { type: 'color', value: selectedTextLayer.shadowColor || '#000000' }, on: { change: (e) => tPatch({ shadowColor: (e.target as HTMLInputElement).value }) } })),
+        ),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Outline (${selectedTextLayer.strokeWidth ?? 0}px)` }), el('input', {
+            attrs: { type: 'range', min: 0, max: 6, step: 0.5, value: selectedTextLayer.strokeWidth ?? 0 },
+            on: { change: (e) => tPatch({ strokeWidth: Number((e.target as HTMLInputElement).value) }) },
+          })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Shadow (${selectedTextLayer.shadowBlur ?? 0}px)` }), el('input', {
+            attrs: { type: 'range', min: 0, max: 20, step: 1, value: selectedTextLayer.shadowBlur ?? 0 },
+            on: { change: (e) => tPatch({ shadowBlur: Number((e.target as HTMLInputElement).value) }) },
           })),
         ),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Delete Text Layer',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const delId = selectedTextLayer.id;
-              activeSelectionKind = 'element';
-              activeLayerId = '';
-              mutateCover(actions, (c) => ({ ...c, textLayers: (c.textLayers ?? []).filter((l) => l.id !== delId) }));
-            },
-          },
-        }),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Decoration' }), decoSel),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedTextLayer.opacity * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedTextLayer.opacity },
+          on: { change: (e) => tPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('label', { className: 'bv-check-row' }, el('input', { className: 'bv-lever', attrs: { type: 'checkbox', role: 'switch', checked: selectedTextLayer.italic }, on: { change: (e) => tPatch({ italic: (e.target as HTMLInputElement).checked }) } }), el('span', { text: 'Italic' })),
+        el('label', { className: 'bv-check-row' }, el('input', { className: 'bv-lever', attrs: { type: 'checkbox', role: 'switch', checked: selectedTextLayer.uppercase }, on: { change: (e) => tPatch({ uppercase: (e.target as HTMLInputElement).checked }) } }), el('span', { text: 'Uppercase' })),
       );
     } else if (selectedShapeLayer) {
-      let wLbl: HTMLElement | null = null;
-      const wRange = el('input', {
-        attrs: { type: 'range', min: 5, max: 100, step: 1, value: selectedShapeLayer.widthPct },
-        on: {
-          input: () => {
-            const val = Number(wRange.value);
-            if (wLbl) wLbl.textContent = `Width (${val}%)`;
-            container.querySelectorAll<HTMLElement>(`[data-shape-id="${selectedShapeLayer.id}"]`).forEach((n) => {
-              n.style.width = `${val}%`;
-            });
-            mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, widthPct: val } : l) }), false, false);
-          },
-          change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, widthPct: Number(wRange.value) } : l) }), true),
-        },
-      });
-      const fillIn = el('input', {
-        attrs: { type: 'color', value: selectedShapeLayer.fillColor.startsWith('#') ? selectedShapeLayer.fillColor : cover.accentColor },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, fillColor: fillIn.value } : l) })) },
-      });
-      const opRange = el('input', {
-        attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedShapeLayer.opacity },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, opacity: Number(opRange.value) } : l) })) },
-      });
-      const rotRange = el('input', {
-        attrs: { type: 'range', min: -180, max: 180, step: 5, value: selectedShapeLayer.rotationDeg },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, rotationDeg: Number(rotRange.value) } : l) })) },
-      });
-
-      let hLbl: HTMLElement | null = null;
-      const hRange = el('input', {
-        attrs: { type: 'range', min: 2, max: 100, step: 1, value: selectedShapeLayer.heightPct },
-        on: {
-          input: () => {
-            const val = Number(hRange.value);
-            if (hLbl) hLbl.textContent = `Height (${val}%)`;
-            container.querySelectorAll<HTMLElement>(`[data-shape-id="${selectedShapeLayer.id}"]`).forEach((n) => {
-              if (selectedShapeLayer.shape !== 'line') n.style.height = `${val}%`;
-            });
-            mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, heightPct: val } : l) }), false, false);
-          },
-          change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, heightPct: Number(hRange.value) } : l) }), true),
-        },
-      });
-      const strokeColorIn = el('input', {
-        attrs: { type: 'color', value: selectedShapeLayer.strokeColor || cover.accentColor },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, strokeColor: strokeColorIn.value } : l) })) },
-      });
-      const strokeWRange = el('input', {
-        attrs: { type: 'range', min: 0, max: 14, step: 1, value: selectedShapeLayer.strokeWidth },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, strokeWidth: Number(strokeWRange.value) } : l) })) },
-      });
-      const radiusRange = el('input', {
-        attrs: { type: 'range', min: 0, max: 48, step: 2, value: selectedShapeLayer.cornerRadius },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, cornerRadius: Number(radiusRange.value) } : l) })) },
-      });
-      const gradEndIn = el('input', {
-        attrs: { type: 'color', value: selectedShapeLayer.gradientEndColor || selectedShapeLayer.fillColor || cover.accentColor },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, gradientEndColor: gradEndIn.value } : l) })) },
-      });
-      const shapeZRow = el(
-        'div',
-        { style: { display: 'flex', gap: '6px' } },
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Send Back',
-          attrs: { type: 'button' },
-          on: { click: () => bumpLayerZ('shape', selectedShapeLayer.id, -1) },
-        }),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Bring Forward',
-          attrs: { type: 'button' },
-          on: { click: () => bumpLayerZ('shape', selectedShapeLayer.id, 1) },
-        }),
-      );
-
-      const shapeBlendSel = el(
+      const sPatch = (patch: Partial<CoverShapeLayer>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => (l.id === selectedShapeLayer.id ? { ...l, ...patch } : l)) }), rerender, pushUndo);
+      const dashSel = el(
         'select',
-        {
-          className: 'bv-input',
-          on: { change: () => mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).map((l) => l.id === selectedShapeLayer.id ? { ...l, blendMode: shapeBlendSel.value as CoverBlendMode } : l) })) },
-        },
-        ...COVER_BLEND_MODES.map((m) =>
-          el('option', { text: m.label, attrs: { value: m.id, selected: (selectedShapeLayer.blendMode || 'normal') === m.id } }),
-        ),
+        { className: 'bv-input', on: { change: () => sPatch({ strokeDash: dashSel.value as 'solid' | 'dashed' | 'dotted' }) } },
+        el('option', { text: 'Solid Stroke', attrs: { value: 'solid', selected: !selectedShapeLayer.strokeDash || selectedShapeLayer.strokeDash === 'solid' } }),
+        el('option', { text: 'Dashed Stroke', attrs: { value: 'dashed', selected: selectedShapeLayer.strokeDash === 'dashed' } }),
+        el('option', { text: 'Dotted Stroke', attrs: { value: 'dotted', selected: selectedShapeLayer.strokeDash === 'dotted' } }),
       );
       rightBody.append(
         el('span', { className: 'bv-panel-title', text: `Shape: ${selectedShapeLayer.name}` }),
-        el('div', { className: 'bv-field' }, (wLbl = el('label', { className: 'bv-label', text: `Width (${selectedShapeLayer.widthPct}%)` })), wRange),
-        el('div', { className: 'bv-field' }, (hLbl = el('label', { className: 'bv-label', text: `Height (${selectedShapeLayer.heightPct}%)` })), hRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill Color' }), fillIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Gradient End (Optional)' }), gradEndIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Border / Stroke Color' }), strokeColorIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${selectedShapeLayer.strokeWidth}px)` }), strokeWRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Corner Radius (${selectedShapeLayer.cornerRadius}px)` }), radiusRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedShapeLayer.opacity * 100)}%)` }), opRange),
-        ...(isDesktopProCover ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Blend Mode' }), shapeBlendSel)] : []),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Rotation (${selectedShapeLayer.rotationDeg}°)` }), rotRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer Order' }), shapeZRow),
-        alignRow((nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            shapeLayers: (c.shapeLayers ?? []).map((l) =>
-              l.id === selectedShapeLayer.id ? { ...l, xPct: nx ?? l.xPct, yPct: ny ?? l.yPct } : l,
-            ),
-          })),
+        geomRow(selectedShapeLayer.xPct, selectedShapeLayer.yPct, selectedShapeLayer.widthPct, selectedShapeLayer.rotationDeg, (p) => sPatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Height (${selectedShapeLayer.heightPct}%)` }), el('input', {
+          attrs: { type: 'range', min: 1, max: 100, step: 1, value: selectedShapeLayer.heightPct },
+          on: { change: (e) => sPatch({ heightPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Fill' }), el('input', { attrs: { type: 'color', value: selectedShapeLayer.fillColor.startsWith('#') ? selectedShapeLayer.fillColor : cover.accentColor }, on: { change: (e) => sPatch({ fillColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Grad End' }), el('input', { attrs: { type: 'color', value: selectedShapeLayer.gradientEndColor || cover.accentColor }, on: { change: (e) => sPatch({ gradientEndColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke' }), el('input', { attrs: { type: 'color', value: selectedShapeLayer.strokeColor || cover.accentColor }, on: { change: (e) => sPatch({ strokeColor: (e.target as HTMLInputElement).value }) } })),
         ),
-        el('button', {
-          className: 'bv-mini-btn',
-          text: 'Delete Shape Layer',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const delId = selectedShapeLayer.id;
-              clearCoverSelection();
-              mutateCover(actions, (c) => ({ ...c, shapeLayers: (c.shapeLayers ?? []).filter((l) => l.id !== delId) }));
-            },
-          },
-        }),
+        el('div', { style: { display: 'flex', gap: '6px' } },
+          el('button', { className: 'bv-mini-btn', text: 'No Fill', attrs: { type: 'button' }, on: { click: () => sPatch({ fillColor: 'transparent', gradientEndColor: undefined }) } }),
+          el('button', { className: 'bv-mini-btn', text: 'Solid Fill Only', attrs: { type: 'button' }, on: { click: () => sPatch({ gradientEndColor: undefined }) } }),
+        ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${selectedShapeLayer.strokeWidth}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 16, step: 0.5, value: selectedShapeLayer.strokeWidth },
+          on: { change: (e) => sPatch({ strokeWidth: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Style' }), dashSel),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Corner Radius (${selectedShapeLayer.cornerRadius}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 48, step: 2, value: selectedShapeLayer.cornerRadius },
+          on: { change: (e) => sPatch({ cornerRadius: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Drop Shadow (${selectedShapeLayer.shadowBlur ?? 0}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 24, step: 2, value: selectedShapeLayer.shadowBlur ?? 0 },
+          on: { change: (e) => sPatch({ shadowBlur: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedShapeLayer.opacity * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedShapeLayer.opacity },
+          on: { change: (e) => sPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
       );
     } else if (selectedGraphicLayer) {
-      let widthLbl: HTMLElement | null = null;
-      let rotLbl: HTMLElement | null = null;
-      let opLbl: HTMLElement | null = null;
-      let liveW = selectedGraphicLayer.widthPct;
-      let liveRot = selectedGraphicLayer.rotationDeg;
-      let liveOp = selectedGraphicLayer.opacity;
-
-      const applyGraphicLive = () => {
-        const sx = selectedGraphicLayer.flipX ? -1 : 1;
-        const sy = selectedGraphicLayer.flipY ? -1 : 1;
-        container.querySelectorAll<HTMLElement>(`[data-graphic-id="${selectedGraphicLayer.id}"]`).forEach((n) => {
-          n.style.width = `${liveW}%`;
-          n.style.opacity = String(liveOp);
-          n.style.transform = `translate(-50%, -50%) rotate(${liveRot}deg) scale(${sx}, ${sy})`;
-        });
-      };
-
-      const widthRange = el('input', {
-        attrs: { type: 'range', min: 8, max: 95, step: 2, value: selectedGraphicLayer.widthPct },
-        on: {
-          input: () => {
-            liveW = Number(widthRange.value);
-            if (widthLbl) widthLbl.textContent = `Scale (${liveW}%)`;
-            applyGraphicLive();
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, widthPct: liveW } : g) }), false, false);
-          },
-          change: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, widthPct: Number(widthRange.value) } : g) }), true),
-        },
-      });
-      const rotRange = el('input', {
-        attrs: { type: 'range', min: -180, max: 180, step: 5, value: selectedGraphicLayer.rotationDeg },
-        on: {
-          input: () => {
-            liveRot = Number(rotRange.value);
-            if (rotLbl) rotLbl.textContent = `Rotation (${liveRot}°)`;
-            applyGraphicLive();
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, rotationDeg: liveRot } : g) }), false, false);
-          },
-          change: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, rotationDeg: Number(rotRange.value) } : g) }), true),
-        },
-      });
-      const opRange = el('input', {
-        attrs: { type: 'range', min: 0.1, max: 1, step: 0.05, value: selectedGraphicLayer.opacity },
-        on: {
-          input: () => {
-            liveOp = Number(opRange.value);
-            if (opLbl) opLbl.textContent = `Opacity (${Math.round(liveOp * 100)}%)`;
-            applyGraphicLive();
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, opacity: liveOp } : g) }), false, false);
-          },
-          change: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, opacity: Number(opRange.value) } : g) }), true),
-        },
-      });
-
-      let satLbl: HTMLElement | null = null;
-      const satRange = el('input', {
-        attrs: { type: 'range', min: 0, max: 200, step: 5, value: selectedGraphicLayer.saturationPct ?? 100 },
-        on: {
-          pointerdown: () => recordSliderBaseline(cover),
-          input: () => {
-            const val = Number(satRange.value);
-            if (satLbl) satLbl.textContent = `Saturation (${val}%)`;
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, saturationPct: val } : g) }), false, false);
-          },
-          change: () => {
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, saturationPct: Number(satRange.value) } : g) }), true, false);
-            commitSliderBaseline();
-          },
-        },
-      });
-      let radLbl: HTMLElement | null = null;
-      const radRange = el('input', {
-        attrs: { type: 'range', min: 0, max: 50, step: 2, value: selectedGraphicLayer.borderRadiusPct ?? 0 },
-        on: {
-          pointerdown: () => recordSliderBaseline(cover),
-          input: () => {
-            const val = Number(radRange.value);
-            if (radLbl) radLbl.textContent = `Corner Roundness (${val}%)`;
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, borderRadiusPct: val } : g) }), false, false);
-          },
-          change: () => {
-            mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, borderRadiusPct: Number(radRange.value) } : g) }), true, false);
-            commitSliderBaseline();
-          },
-        },
-      });
-
-      const gBlendSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: { change: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, blendMode: gBlendSel.value as CoverBlendMode } : g) })) },
-        },
-        ...COVER_BLEND_MODES.map((m) =>
-          el('option', { text: m.label, attrs: { value: m.id, selected: (selectedGraphicLayer.blendMode || 'normal') === m.id } }),
-        ),
-      );
+      const gPatch = (patch: Partial<CoverGraphicLayer>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => (g.id === selectedGraphicLayer.id ? { ...g, ...patch } : g)) }), rerender, pushUndo);
       rightBody.append(
         el('span', { className: 'bv-panel-title', text: `Graphic: ${selectedGraphicLayer.name}` }),
-        el('div', { className: 'bv-field' }, (widthLbl = el('label', { className: 'bv-label', text: `Scale (${selectedGraphicLayer.widthPct}%)` })), widthRange),
-        el('div', { className: 'bv-field' }, (rotLbl = el('label', { className: 'bv-label', text: `Rotation (${selectedGraphicLayer.rotationDeg}°)` })), rotRange),
-        el('div', { className: 'bv-field' }, (opLbl = el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedGraphicLayer.opacity * 100)}%)` })), opRange),
-        ...(isDesktopProCover ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Blend Mode' }), gBlendSel)] : []),
-        el('div', { className: 'bv-field' }, (satLbl = el('label', { className: 'bv-label', text: `Saturation (${selectedGraphicLayer.saturationPct ?? 100}%)` })), satRange),
-        el('div', { className: 'bv-field' }, (radLbl = el('label', { className: 'bv-label', text: `Corner Roundness (${selectedGraphicLayer.borderRadiusPct ?? 0}%)` })), radRange),
-        el(
-          'div',
-          { style: { display: 'flex', gap: '6px' } },
-          el('button', {
-            className: `bv-mini-btn${selectedGraphicLayer.flipX ? ' is-active' : ''}`,
-            attrs: { type: 'button' },
-            on: { click: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, flipX: !g.flipX } : g) })) },
-          }, icon('flip-h', 12), 'Flip H'),
-          el('button', {
-            className: `bv-mini-btn${selectedGraphicLayer.flipY ? ' is-active' : ''}`,
-            attrs: { type: 'button' },
-            on: { click: () => mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).map((g) => g.id === selectedGraphicLayer.id ? { ...g, flipY: !g.flipY } : g) })) },
-          }, icon('flip-v', 12), 'Flip V'),
+        geomRow(selectedGraphicLayer.xPct, selectedGraphicLayer.yPct, selectedGraphicLayer.widthPct, selectedGraphicLayer.rotationDeg, (p) => gPatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedGraphicLayer.opacity * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedGraphicLayer.opacity },
+          on: { change: (e) => gPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Brightness (${selectedGraphicLayer.brightnessPct ?? 100}%)` }), el('input', {
+          attrs: { type: 'range', min: 40, max: 180, step: 5, value: selectedGraphicLayer.brightnessPct ?? 100 },
+          on: { change: (e) => gPatch({ brightnessPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Contrast (${selectedGraphicLayer.contrastPct ?? 100}%)` }), el('input', {
+          attrs: { type: 'range', min: 40, max: 180, step: 5, value: selectedGraphicLayer.contrastPct ?? 100 },
+          on: { change: (e) => gPatch({ contrastPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Saturation (${selectedGraphicLayer.saturationPct ?? 100}%)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 200, step: 5, value: selectedGraphicLayer.saturationPct ?? 100 },
+          on: { change: (e) => gPatch({ saturationPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Grayscale (${selectedGraphicLayer.grayscalePct ?? 0}%)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 100, step: 10, value: selectedGraphicLayer.grayscalePct ?? 0 },
+          on: { change: (e) => gPatch({ grayscalePct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Corner Roundness (${selectedGraphicLayer.borderRadiusPct ?? 0}%)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 50, step: 2, value: selectedGraphicLayer.borderRadiusPct ?? 0 },
+          on: { change: (e) => gPatch({ borderRadiusPct: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Frame Border (${selectedGraphicLayer.strokeWidth ?? 0}px)` }), el('input', {
+          attrs: { type: 'range', min: 0, max: 8, step: 1, value: selectedGraphicLayer.strokeWidth ?? 0 },
+          on: { change: (e) => gPatch({ strokeWidth: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { style: { display: 'flex', gap: '6px' } },
+          el('button', { className: `bv-mini-btn${selectedGraphicLayer.flipX ? ' is-active' : ''}`, attrs: { type: 'button' }, on: { click: () => gPatch({ flipX: !selectedGraphicLayer.flipX }) } }, icon('flip-h', 12), 'Flip H'),
+          el('button', { className: `bv-mini-btn${selectedGraphicLayer.flipY ? ' is-active' : ''}`, attrs: { type: 'button' }, on: { click: () => gPatch({ flipY: !selectedGraphicLayer.flipY }) } }, icon('flip-v', 12), 'Flip V'),
         ),
-        alignRow((nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            graphicLayers: (c.graphicLayers ?? []).map((g) =>
-              g.id === selectedGraphicLayer.id ? { ...g, xPct: nx ?? g.xPct, yPct: ny ?? g.yPct } : g,
-            ),
-          })),
-        ),
-        el('button', {
-          className: 'bv-mini-btn',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const delId = selectedGraphicLayer.id;
-              activeSelectionKind = 'element';
-              activeLayerId = '';
-              mutateCover(actions, (c) => ({ ...c, graphicLayers: (c.graphicLayers ?? []).filter((g) => g.id !== delId) }));
-            },
-          },
-        }, icon('trash', 12), 'Remove Layer'),
       );
     } else if (selectedPathLayer) {
-      const pNameIn = el('input', {
-        className: 'bv-input',
-        attrs: { type: 'text', value: selectedPathLayer.name },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, name: pNameIn.value.trim() || p.name } : p)),
-            })),
-        },
-      });
-      const pStrokeColIn = el('input', {
-        attrs: { type: 'color', value: selectedPathLayer.strokeColor || '#c7a97b' },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, strokeColor: pStrokeColIn.value } : p)),
-            })),
-        },
-      });
-      const pStrokeWRange = el('input', {
-        attrs: { type: 'range', min: 1, max: 24, step: 1, value: selectedPathLayer.strokeWidth },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, strokeWidth: Number(pStrokeWRange.value) } : p)),
-            })),
-        },
-      });
-      const pFillColIn = el('input', {
-        attrs: { type: 'color', value: selectedPathLayer.fillColor && selectedPathLayer.fillColor.startsWith('#') ? selectedPathLayer.fillColor : cover.accentColor },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, fillColor: pFillColIn.value } : p)),
-            })),
-        },
-      });
-      const pOpRange = el('input', {
-        attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedPathLayer.opacity },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, opacity: Number(pOpRange.value) } : p)),
-            })),
-        },
-      });
-      const pBlendSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: {
-            change: () =>
-              mutateCover(actions, (c) => ({
-                ...c,
-                pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, blendMode: pBlendSel.value as CoverBlendMode } : p)),
-              })),
-          },
-        },
-        ...COVER_BLEND_MODES.map((m) =>
-          el('option', { text: m.label, attrs: { value: m.id, selected: (selectedPathLayer.blendMode || 'normal') === m.id } }),
-        ),
-      );
-      const pClosedChk = el('input', {
-        className: 'bv-lever',
-        attrs: { type: 'checkbox', role: 'switch', checked: selectedPathLayer.closed },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, closed: pClosedChk.checked } : p)),
-            })),
-        },
-      });
       rightBody.append(
         el('span', { className: 'bv-panel-title', text: `Vector Path (${selectedPathLayer.points.length} pts)` }),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer Name' }), pNameIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Stroke Color' }), pStrokeColIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${selectedPathLayer.strokeWidth}px)` }), pStrokeWRange),
-        el('label', { className: 'bv-check-row' }, pClosedChk, el('span', { text: 'Closed Shape & Fill' })),
-        el(
-          'div',
-          { className: 'bv-field' },
-          el('label', { className: 'bv-label', text: 'Fill Color' }),
-          el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
-            pFillColIn,
-            el('button', {
-              className: 'bv-mini-btn',
-              text: 'Transparent',
-              attrs: { type: 'button' },
-              on: {
-                click: () =>
-                  mutateCover(actions, (c) => ({
-                    ...c,
-                    pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, fillColor: 'transparent' } : p)),
-                  })),
-              },
-            }),
-          ),
-        ),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedPathLayer.opacity * 100)}%)` }), pOpRange),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Blend Mode' }), pBlendSel),
-        el('button', {
-          className: 'bv-mini-btn',
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const delId = selectedPathLayer.id;
-              clearCoverSelection();
-              mutateCover(actions, (c) => ({ ...c, pathLayers: (c.pathLayers ?? []).filter((p) => p.id !== delId) }));
-            },
-          },
-        }, icon('trash', 12), 'Delete Vector Path'),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Stroke Width (${selectedPathLayer.strokeWidth}px)` }), el('input', {
+          attrs: { type: 'range', min: 1, max: 24, step: 1, value: selectedPathLayer.strokeWidth },
+          on: { change: (e) => mutateCover(actions, (c) => ({ ...c, pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, strokeWidth: Number((e.target as HTMLInputElement).value) } : p)) })) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round(selectedPathLayer.opacity * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.05, max: 1, step: 0.05, value: selectedPathLayer.opacity },
+          on: { change: (e) => mutateCover(actions, (c) => ({ ...c, pathLayers: (c.pathLayers ?? []).map((p) => (p.id === selectedPathLayer.id ? { ...p, opacity: Number((e.target as HTMLInputElement).value) } : p)) })) },
+        })),
       );
-    } else if (activeFaceElementKey) {
-      const faceFieldMap: Record<
-        Exclude<FaceEditableFieldKey, ''>,
-        { title: string; get: () => string; multiline?: boolean; patch: (val: string) => Partial<BookCoverConfig> }
-      > = {
-        'back-headline': {
-          title: 'Back Cover Headline',
-          get: () => cover.backHeadline || '',
-          patch: (v) => ({ backHeadline: v }),
-        },
-        'back-blurb': {
-          title: 'Back Cover Blurb',
-          multiline: true,
-          get: () => cover.backBlurb || '',
-          patch: (v) => ({ backBlurb: v }),
-        },
-        'author-bio': {
-          title: 'Back Cover Author Bio',
-          multiline: true,
-          get: () => cover.authorBio || '',
-          patch: (v) => ({ authorBio: v }),
-        },
-        'spine-title': {
-          title: 'Spine Title',
-          get: () => cover.spineTitle || '',
-          patch: (v) => ({ spineTitle: v }),
-        },
-        'front-flap': {
-          title: 'Dust Jacket Front Flap Copy',
-          multiline: true,
-          get: () => cover.frontFlapText || '',
-          patch: (v) => ({ frontFlapText: v }),
-        },
-        'back-flap': {
-          title: 'Dust Jacket Back Flap Copy',
-          multiline: true,
-          get: () => cover.backFlapText || '',
-          patch: (v) => ({ backFlapText: v }),
-        },
-      };
-      const meta = faceFieldMap[activeFaceElementKey];
-      const fieldInput = meta.multiline
-        ? el('textarea', {
-            className: 'bv-textarea',
-            attrs: { rows: 5 },
-            on: { change: () => mutateCover(actions, (c) => ({ ...c, ...meta.patch((fieldInput as HTMLTextAreaElement).value) })) },
-          })
-        : el('input', {
-            className: 'bv-input',
-            attrs: { type: 'text', value: meta.get() },
-            on: { change: () => mutateCover(actions, (c) => ({ ...c, ...meta.patch((fieldInput as HTMLInputElement).value) })) },
-          });
-      if (meta.multiline) (fieldInput as HTMLTextAreaElement).value = meta.get();
-
-      rightBody.append(
-        el('span', { className: 'bv-panel-title', text: meta.title }),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Copy / Text' }), fieldInput),
-        el('span', {
-          className: 'bv-label',
-          text: `Target face: ${activeTargetFace().toUpperCase()}. New text, shapes, or graphics added from the left tools will be placed on this face.`,
-        }),
-      );
-    } else if (activeSelectionKind === 'none') {
-      const targetFaceLabel = activeTargetFace().replace('-', ' ').toUpperCase();
-      rightBody.append(
-        el('span', { className: 'bv-panel-title', text: 'No Selection' }),
-        el('p', {
-          className: 'bv-label',
-          text: 'Click any object, title, text box, shape, vector path, or back/spine copy on the artboard to inspect and edit its properties. Click the board outside to clear selection.',
-        }),
-        el('div', { className: 'bv-field' },
-          el('label', { className: 'bv-label', text: `Active Placement Face (${targetFaceLabel})` }),
-          el('select', {
-            className: 'bv-input',
-            on: {
-              change: (ev) => {
-                activeEditFace = (ev.target as HTMLSelectElement).value as CoverFaceId;
-                renderCoverStudio(container, actions);
-              },
-            },
-          },
-            el('option', { text: 'Front Cover', attrs: { value: 'front', selected: activeTargetFace() === 'front' } }),
-            el('option', { text: 'Back Cover', attrs: { value: 'back', selected: activeTargetFace() === 'back' } }),
-            el('option', { text: 'Spine', attrs: { value: 'spine', selected: activeTargetFace() === 'spine' } }),
-            el('option', { text: 'Front Flap', attrs: { value: 'front-flap', selected: activeTargetFace() === 'front-flap' } }),
-            el('option', { text: 'Back Flap', attrs: { value: 'back-flap', selected: activeTargetFace() === 'back-flap' } }),
-          ),
-        ),
-      );
-    } else {
-      const activeEl = cover.elements[activeElementKey];
-      const elKeySel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: {
-            change: () => {
-              activeElementKey = elKeySel.value as CoverElementKey;
-              renderCoverStudio(container, actions);
-            },
-          },
-        },
-        el('option', { text: 'Title', attrs: { value: 'title', selected: activeElementKey === 'title' } }),
-        el('option', { text: 'Subtitle', attrs: { value: 'subtitle', selected: activeElementKey === 'subtitle' } }),
-        el('option', { text: 'Pen Name / Author', attrs: { value: 'author', selected: activeElementKey === 'author' } }),
-        el('option', { text: 'Edition Banner', attrs: { value: 'edition', selected: activeElementKey === 'edition' } }),
-        el('option', { text: 'Author Signature', attrs: { value: 'signature', selected: activeElementKey === 'signature' } }),
-      );
-
-      let elFontSizeLbl: HTMLElement | null = null;
-      const elFontSizeIn = el('input', {
-        attrs: { type: 'range', min: 10, max: 54, step: 1, value: activeEl.fontSize },
+    } else if (activeSelectionKind === 'face-block' && activeFaceElementKey && cover.faceElements?.[activeFaceElementKey]) {
+      const fk = activeFaceElementKey;
+      const cfg = cover.faceElements[fk]!;
+      const fPatch = (patch: Partial<CoverElementPlacement>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, faceElements: { ...(c.faceElements ?? {}), [fk]: { ...c.faceElements![fk]!, ...patch } } }), rerender, pushUndo);
+      const getTxt = () =>
+        fk === 'back-headline' ? cover.backHeadline || '' : fk === 'back-blurb' ? cover.backBlurb : fk === 'author-bio' ? cover.authorBio || '' : fk === 'spine-title' ? cover.spineTitle || '' : fk === 'front-flap' ? cover.frontFlapText || '' : cover.backFlapText || '';
+      const txtIn = el('textarea', {
+        className: 'bv-textarea',
+        attrs: { rows: fk === 'back-blurb' || fk === 'front-flap' || fk === 'back-flap' ? 4 : 2 },
         on: {
+          change: () =>
+            mutateCover(actions, (c) =>
+              fk === 'back-headline'
+                ? { ...c, backHeadline: txtIn.value }
+                : fk === 'back-blurb'
+                  ? { ...c, backBlurb: txtIn.value }
+                  : fk === 'author-bio'
+                    ? { ...c, authorBio: txtIn.value }
+                    : fk === 'spine-title'
+                      ? { ...c, spineTitle: txtIn.value }
+                      : fk === 'front-flap'
+                        ? { ...c, frontFlapText: txtIn.value }
+                        : { ...c, backFlapText: txtIn.value },
+            ),
+        },
+      });
+      txtIn.value = getTxt();
+      const fFontSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => fPatch({ fontFamily: fFontSel.value || undefined }) } },
+        el('option', { text: 'Cover Default Typeface', attrs: { value: '', selected: !cfg.fontFamily } }),
+        ...fontChoices.map((fc) => el('option', { text: fc.label, attrs: { value: fc.id, selected: cfg.fontFamily === fc.id } })),
+      );
+      rightBody.append(
+        el('span', { className: 'bv-panel-title', text: fk.replace('-', ' ').toUpperCase() }),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Copy' }), txtIn),
+        geomRow(cfg.xPct, cfg.yPct, cfg.widthPct ?? 80, cfg.rotationDeg ?? 0, (p) => fPatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Font' }), fFontSel),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Font Size (${cfg.fontSize}px)` }), el('input', {
+          attrs: { type: 'range', min: 8, max: 42, step: 1, value: cfg.fontSize },
+          on: { change: (e) => fPatch({ fontSize: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Text Color' }), el('input', { attrs: { type: 'color', value: cfg.color || cover.textColor }, on: { change: (e) => fPatch({ color: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Align' }), el(
+            'select',
+            { className: 'bv-input', on: { change: (e) => fPatch({ align: (e.target as HTMLSelectElement).value as 'left' | 'center' | 'right' }) } },
+            ...(['left', 'center', 'right'] as const).map((al) => el('option', { text: al.toUpperCase(), attrs: { value: al, selected: cfg.align === al } })),
+          )),
+        ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Line Height (${cfg.lineHeight ?? 1.45})` }), el('input', {
+          attrs: { type: 'range', min: 1.0, max: 2.2, step: 0.05, value: cfg.lineHeight ?? 1.45 },
+          on: { change: (e) => fPatch({ lineHeight: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round((cfg.opacity ?? 1) * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.1, max: 1, step: 0.05, value: cfg.opacity ?? 1 },
+          on: { change: (e) => fPatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
+      );
+    } else if (activeSelectionKind === 'element') {
+      const activeEl = cover.elements[activeElementKey];
+      const ePatch = (patch: Partial<CoverElementPlacement>, rerender = true, pushUndo = true) =>
+        mutateCover(actions, (c) => ({ ...c, elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], ...patch } } }), rerender, pushUndo);
+      const bookFieldVal = activeElementKey === 'title' ? project.title : activeElementKey === 'subtitle' ? project.subtitle : activeElementKey === 'author' ? penName : activeElementKey === 'edition' ? cover.editionLabel : identity.signatureText;
+      const bookFieldInput = el('input', {
+        className: 'bv-input',
+        attrs: { type: 'text', value: bookFieldVal },
+        on: {
+          change: (ev) => {
+            const val = (ev.target as HTMLInputElement).value;
+            if (activeElementKey === 'edition') {
+              mutateCover(actions, (c) => ({ ...c, editionLabel: val }));
+            } else {
+              actions.mutateProject((prev) => {
+                if (activeElementKey === 'title') return { ...prev, title: val };
+                if (activeElementKey === 'subtitle') return { ...prev, subtitle: val };
+                const next = normalizeProjectDefaults(prev);
+                if (next.authorIdentity) {
+                  if (activeElementKey === 'signature') next.authorIdentity.signatureText = val;
+                  else next.authorIdentity.penName = val;
+                }
+                return activeElementKey === 'author' ? { ...next, author: val } : next;
+              });
+            }
+          },
+        },
+      });
+      const elFontSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => ePatch({ fontFamily: elFontSel.value || undefined }) } },
+        el('option', { text: 'Cover Default Typeface', attrs: { value: '', selected: !activeEl.fontFamily } }),
+        ...fontChoices.map((fc) => el('option', { text: fc.label, attrs: { value: fc.id, selected: activeEl.fontFamily === fc.id } })),
+      );
+      const weightSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => ePatch({ fontWeight: weightSel.value as CoverElementPlacement['fontWeight'] }) } },
+        ...(['400', '500', '600', '700'] as const).map((w) => el('option', { text: w, attrs: { value: w, selected: (activeEl.fontWeight ?? '600') === w } })),
+      );
+      const elAlignSel = el(
+        'select',
+        { className: 'bv-input', on: { change: () => ePatch({ align: elAlignSel.value as 'left' | 'center' | 'right' }) } },
+        ...(['left', 'center', 'right'] as const).map((al) => el('option', { text: al.toUpperCase(), attrs: { value: al, selected: activeEl.align === al } })),
+      );
+      let elSizeLbl: HTMLElement | null = null;
+      const elSizeIn = el('input', {
+        attrs: { type: 'range', min: 10, max: 64, step: 1, value: activeEl.fontSize },
+        on: {
+          pointerdown: () => recordSliderBaseline(cover),
           input: () => {
-            const val = Number(elFontSizeIn.value);
-            if (elFontSizeLbl) elFontSizeLbl.textContent = `Size (${val}px)`;
+            const val = Number(elSizeIn.value);
+            if (elSizeLbl) elSizeLbl.textContent = `Font Size (${val}px)`;
             container.querySelectorAll<HTMLElement>(`[data-cover-el="${activeElementKey}"]`).forEach((n) => {
               n.style.fontSize = `${val}px`;
             });
-            mutateCover(
-              actions,
-              (c) => ({
-                ...c,
-                elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], fontSize: val } },
-              }),
-              false,
-              false,
-            );
+            ePatch({ fontSize: val }, false, false);
           },
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], fontSize: Number(elFontSizeIn.value) } },
-            }), true),
-        },
-      });
-      const editionIn = el('input', {
-        className: 'bv-input',
-        attrs: { type: 'text', value: cover.editionLabel },
-        on: { change: () => mutateCover(actions, (c) => ({ ...c, editionLabel: editionIn.value })) },
-      });
-      const elColorIn = el('input', {
-        attrs: { type: 'color', value: activeEl.color || cover.textColor },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], color: elColorIn.value } },
-            })),
-        },
-      });
-      const elAlignSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          on: {
-            change: () =>
-              mutateCover(actions, (c) => ({
-                ...c,
-                elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], align: elAlignSel.value as 'left' | 'center' | 'right' } },
-              })),
+          change: () => {
+            ePatch({ fontSize: Number(elSizeIn.value) }, true, false);
+            commitSliderBaseline();
           },
-        },
-        el('option', { text: 'Left', attrs: { value: 'left', selected: activeEl.align === 'left' } }),
-        el('option', { text: 'Center', attrs: { value: 'center', selected: activeEl.align === 'center' } }),
-        el('option', { text: 'Right', attrs: { value: 'right', selected: activeEl.align === 'right' } }),
-      );
-      const bookFieldVal =
-        activeElementKey === 'title'
-          ? project.title
-          : activeElementKey === 'subtitle'
-            ? project.subtitle
-            : activeElementKey === 'author'
-              ? penName
-              : '';
-      const bookFieldInput =
-        activeElementKey === 'title' || activeElementKey === 'subtitle' || activeElementKey === 'author'
-          ? el('input', {
-              className: 'bv-input',
-              attrs: { type: 'text', value: bookFieldVal },
-              on: {
-                change: (ev) => {
-                  const val = (ev.target as HTMLInputElement).value;
-                  actions.mutateProject((prev) => {
-                    if (activeElementKey === 'title') return { ...prev, title: val };
-                    if (activeElementKey === 'subtitle') return { ...prev, subtitle: val };
-                    const next = normalizeProjectDefaults(prev);
-                    if (next.authorIdentity) next.authorIdentity.penName = val;
-                    return { ...next, author: val };
-                  });
-                },
-              },
-            })
-          : null;
-      const elVisibleChk = el('input', {
-        className: 'bv-lever',
-        attrs: { type: 'checkbox', role: 'switch', checked: activeEl.visible },
-        on: {
-          change: () =>
-            mutateCover(actions, (c) => ({
-              ...c,
-              elements: { ...c.elements, [activeElementKey]: { ...c.elements[activeElementKey], visible: elVisibleChk.checked } },
-            })),
         },
       });
 
       rightBody.append(
-        el('span', { className: 'bv-panel-title', text: 'Front Text Element' }),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Layer' }), elKeySel),
-        ...(bookFieldInput
-          ? [el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `${activeElementKey === 'author' ? 'Author / Pen Name' : activeElementKey.charAt(0).toUpperCase() + activeElementKey.slice(1)} Text` }), bookFieldInput)]
-          : []),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Edition Banner Text' }), editionIn),
-        el('div', { className: 'bv-field' }, (elFontSizeLbl = el('label', { className: 'bv-label', text: `Size (${activeEl.fontSize}px)` })), elFontSizeIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Text Color' }), elColorIn),
-        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Alignment' }), elAlignSel),
-        el('label', { className: 'bv-check-row' }, elVisibleChk, el('span', { text: 'Visible on Front Cover' })),
-        alignRow((nx, ny) =>
-          mutateCover(actions, (c) => ({
-            ...c,
-            elements: {
-              ...c.elements,
-              [activeElementKey]: {
-                ...c.elements[activeElementKey],
-                xPct: nx ?? c.elements[activeElementKey].xPct,
-                yPct: ny ?? c.elements[activeElementKey].yPct,
+        el('span', { className: 'bv-panel-title', text: `Book ${activeElementKey.charAt(0).toUpperCase() + activeElementKey.slice(1)}` }),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Text Content' }), bookFieldInput),
+        geomRow(activeEl.xPct, activeEl.yPct, activeEl.widthPct ?? 80, activeEl.rotationDeg ?? 0, (p) => ePatch(p)),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Typeface' }), elFontSel),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Weight' }), weightSel),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Align' }), elAlignSel),
+        ),
+        el('div', { className: 'bv-field' }, (elSizeLbl = el('label', { className: 'bv-label', text: `Font Size (${activeEl.fontSize}px)` })), elSizeIn),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Ink Color' }), el('input', { attrs: { type: 'color', value: activeEl.color || cover.textColor }, on: { change: (e) => ePatch({ color: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Outline' }), el('input', { attrs: { type: 'color', value: activeEl.strokeColor || '#000000' }, on: { change: (e) => ePatch({ strokeColor: (e.target as HTMLInputElement).value }) } })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: 'Shadow' }), el('input', { attrs: { type: 'color', value: activeEl.shadowColor || '#000000' }, on: { change: (e) => ePatch({ shadowColor: (e.target as HTMLInputElement).value }) } })),
+        ),
+        el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Outline (${activeEl.strokeWidth ?? 0}px)` }), el('input', {
+            attrs: { type: 'range', min: 0, max: 5, step: 0.5, value: activeEl.strokeWidth ?? 0 },
+            on: { change: (e) => ePatch({ strokeWidth: Number((e.target as HTMLInputElement).value) }) },
+          })),
+          el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Shadow (${activeEl.shadowBlur ?? 0}px)` }), el('input', {
+            attrs: { type: 'range', min: 0, max: 20, step: 1, value: activeEl.shadowBlur ?? 0 },
+            on: { change: (e) => ePatch({ shadowBlur: Number((e.target as HTMLInputElement).value) }) },
+          })),
+        ),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Tracking (${activeEl.letterSpacingEm ?? 0.02}em)` }), el('input', {
+          attrs: { type: 'range', min: -0.04, max: 0.36, step: 0.02, value: activeEl.letterSpacingEm ?? 0.02 },
+          on: { change: (e) => ePatch({ letterSpacingEm: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('div', { className: 'bv-field' }, el('label', { className: 'bv-label', text: `Opacity (${Math.round((activeEl.opacity ?? 1) * 100)}%)` }), el('input', {
+          attrs: { type: 'range', min: 0.1, max: 1, step: 0.05, value: activeEl.opacity ?? 1 },
+          on: { change: (e) => ePatch({ opacity: Number((e.target as HTMLInputElement).value) }) },
+        })),
+        el('label', { className: 'bv-check-row' }, el('input', { className: 'bv-lever', attrs: { type: 'checkbox', role: 'switch', checked: Boolean(activeEl.italic) }, on: { change: (e) => ePatch({ italic: (e.target as HTMLInputElement).checked }) } }), el('span', { text: 'Italic' })),
+        el('label', { className: 'bv-check-row' }, el('input', { className: 'bv-lever', attrs: { type: 'checkbox', role: 'switch', checked: Boolean(activeEl.uppercase) }, on: { change: (e) => ePatch({ uppercase: (e.target as HTMLInputElement).checked }) } }), el('span', { text: 'Uppercase' })),
+      );
+    } else {
+      // No selection panel (Cleanly omits Active Placement Face dropdown as requested)
+      rightBody.append(
+        el('span', { className: 'bv-panel-title', text: 'Canvas Overview' }),
+        el('p', {
+          className: 'bv-label',
+          text: 'Select any title, shape, ornament, scanner code, or back/spine block on the artboard—or drag a selection marquee across items—to inspect detailed properties.',
+        }),
+        el('div', { className: 'bv-mono-tag', text: `Trim: ${trim.label}` }),
+        el('div', { className: 'bv-mono-tag', text: `View: ${coverWrapMode.toUpperCase()} (${spineInches}" spine)` }),
+        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' } },
+          el('button', {
+            className: 'bv-btn',
+            text: 'Configure Backdrop & Photo FX',
+            attrs: { type: 'button' },
+            on: {
+              click: () => {
+                activeToolTab = 'background';
+                renderCoverStudio(container, actions);
               },
             },
-          })),
+          }),
+          el('button', {
+            className: 'bv-btn',
+            text: 'Customize Scanner / Barcode',
+            attrs: { type: 'button' },
+            on: {
+              click: () => {
+                if (coverWrapMode === 'front') coverWrapMode = 'back';
+                setSingleSelection(cover, 'barcode', 'main', false);
+                mutateCover(actions, (c) => ({
+                  ...c,
+                  showBarcodeBox: true,
+                  barcode: { ...(c.barcode ?? defaultCoverBarcode(project)), visible: true },
+                }));
+              },
+            },
+          }),
         ),
       );
     }

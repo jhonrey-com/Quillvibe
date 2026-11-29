@@ -147,7 +147,9 @@ interface ActiveDragSession {
   liveDetachedWindowLabel: string | null;
   liveDetachSpawning: boolean;
   liveDetachCancelled: boolean;
+  liveDetachSeq: number;
   liveDetachSpawnPromise: Promise<string | null> | null;
+  boundsFetchedAt: number;
   baseSlots: TabSlotSnapshot[];
   gapPx: number;
   totalContentWidth: number;
@@ -166,7 +168,7 @@ const DEFAULT_CONFIG: TabDragConfig = {
   edgeScrollMaxPxPerFrame: 8,
 };
 
-const TARGET_STRIP_HEIGHT_PX = 52;
+const TARGET_STRIP_HEIGHT_PX = 56;
 const APPROX_TAB_WIDTH_PX = 160;
 const APPROX_STRIP_LEFT_OFFSET_PX = 44;
 const DETACHED_FIRST_TAB_LEFT_PX = 44;
@@ -242,12 +244,21 @@ export class TabDragController {
     const onScroll = () => {
       this.syncNewTabButtonPosition(true);
     };
+    const onWheel = (ev: WheelEvent) => {
+      if (tabStrip.scrollWidth <= tabStrip.clientWidth + 1) return;
+      const delta = Math.abs(ev.deltaY) > Math.abs(ev.deltaX) ? ev.deltaY : ev.deltaX;
+      if (Math.abs(delta) < 0.5) return;
+      ev.preventDefault();
+      tabStrip.scrollLeft += delta;
+      this.syncNewTabButtonPosition(true);
+    };
     const onResize = () => {
       this.syncUniformTabWidths();
       this.syncNewTabButtonPosition(true);
     };
 
     tabStrip.addEventListener('scroll', onScroll, { passive: true });
+    tabStrip.addEventListener('wheel', onWheel, { passive: false });
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
@@ -261,6 +272,7 @@ export class TabDragController {
 
     const cleanup = () => {
       tabStrip.removeEventListener('scroll', onScroll);
+      tabStrip.removeEventListener('wheel', onWheel);
       if (ro) {
         ro.disconnect();
       } else if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
@@ -509,7 +521,9 @@ export class TabDragController {
         liveDetachedWindowLabel: null,
         liveDetachSpawning: false,
         liveDetachCancelled: false,
+        liveDetachSeq: 0,
         liveDetachSpawnPromise: null,
+        boundsFetchedAt: 0,
         baseSlots: [],
         gapPx: DEFAULT_TAB_GAP_PX,
         totalContentWidth: 0,
@@ -649,13 +663,17 @@ export class TabDragController {
     this.activeSession = null;
   }
 
-  private refreshOtherWindows(session: ActiveDragSession): void {
-    if (session.boundsLoaded) return;
+  private refreshOtherWindows(session: ActiveDragSession, force = false): void {
+    const now = Date.now();
+    if (!force && session.boundsLoaded && now - session.boundsFetchedAt < 350) return;
     session.boundsLoaded = true;
+    session.boundsFetchedAt = now;
     void listDesktopWindowBounds().then((bounds) => {
       if (this.activeSession !== session) return;
       const myLabel = this.callbacks.getWindowLabel();
-      session.cachedWindows = bounds.filter((b) => b.label !== myLabel);
+      session.cachedWindows = bounds.filter(
+        (b) => b.label !== myLabel && b.label !== session.liveDetachedWindowLabel,
+      );
     });
   }
 
@@ -697,7 +715,7 @@ export class TabDragController {
     for (const win of session.cachedWindows) {
       if (win.label === session.liveDetachedWindowLabel) continue;
       const inX = screenX >= win.x && screenX <= win.x + win.width;
-      const inStripY = screenY >= win.y - 12 && screenY <= win.y + TARGET_STRIP_HEIGHT_PX;
+      const inStripY = screenY >= win.y - 16 && screenY <= win.y + TARGET_STRIP_HEIGHT_PX;
       if (inX && inStripY) {
         const metrics = this.callbacks.getTargetWindowStripMetrics?.(win.label);
         const stripOffsetX = metrics?.stripLeftOffsetPx ?? APPROX_STRIP_LEFT_OFFSET_PX;
@@ -924,6 +942,7 @@ export class TabDragController {
   }
 
   private cancelLiveDetachedWindow(session: ActiveDragSession): void {
+    session.liveDetachSeq += 1;
     session.liveDetachCancelled = true;
     const label = session.liveDetachedWindowLabel;
     session.liveDetachedWindowLabel = null;
@@ -940,6 +959,8 @@ export class TabDragController {
     }
     session.liveDetachCancelled = false;
     session.liveDetachSpawning = true;
+    session.liveDetachSeq += 1;
+    const spawnSeq = session.liveDetachSeq;
     const x = Math.round(screenX - DETACHED_FIRST_TAB_LEFT_PX - session.grabOffsetX);
     const y = Math.round(screenY - session.grabOffsetY);
     const spawnPromise = this.callbacks
@@ -947,7 +968,11 @@ export class TabDragController {
       .then((label) => {
         session.liveDetachSpawning = false;
         if (!label) return null;
-        if (session.liveDetachCancelled) {
+        if (
+          this.activeSession !== session ||
+          session.liveDetachCancelled ||
+          spawnSeq !== session.liveDetachSeq
+        ) {
           this.callbacks.onLiveDetachCancel?.(label);
           return null;
         }
@@ -1040,6 +1065,8 @@ export class TabDragController {
         }
         this.applySiblingSlotTransforms(session, true);
         this.syncNewTabButtonPosition(false);
+        this.refreshOtherWindows(session, true);
+      } else {
         this.refreshOtherWindows(session);
       }
 
@@ -1092,7 +1119,13 @@ export class TabDragController {
       }
 
       if (isSoleTab) {
-        this.scheduleWindowMove(this.callbacks.getWindowLabel(), ev.screenX, ev.screenY, session, false);
+        this.scheduleWindowMove(
+          this.callbacks.getWindowLabel(),
+          ev.screenX,
+          ev.screenY + (session.hoverTargetWin ? 26 : 0),
+          session,
+          false,
+        );
       } else if (session.liveDetachedWindowLabel) {
         this.scheduleWindowMove(session.liveDetachedWindowLabel, ev.screenX, ev.screenY, session, true);
       }
@@ -1100,7 +1133,10 @@ export class TabDragController {
       const usingLiveWindow =
         Boolean(this.callbacks.onLiveDetachSpawn) ||
         (isSoleTab && Boolean(this.callbacks.immediateMergeOnTargetHover));
-      if (!usingLiveWindow) {
+      const showGhost =
+        !usingLiveWindow ||
+        (isSoleTab && Boolean(session.hoverTargetWin) && !this.callbacks.immediateMergeOnTargetHover);
+      if (showGhost) {
         const g = this.ensureGhost(session);
         g.style.left = `${Math.round(ev.clientX - session.grabOffsetX)}px`;
         g.style.top = `${Math.round(ev.clientY - session.grabOffsetY)}px`;

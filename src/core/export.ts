@@ -7,7 +7,10 @@ import type {
   ChapterNumeralStyle,
   ExportFormatId,
   FontFamilyId,
+  PageNumberPosition,
+  PageNumberStartMode,
   TrimSize,
+  TypographyConfig,
 } from './types';
 
 export interface ExportFormatOption {
@@ -787,7 +790,9 @@ export interface BookPageBlock {
 
 export interface PaginatedBookSheet {
   kind: 'front-matter' | 'toc' | 'chapter';
+  sheetIndex: number;
   pageNumber: number;
+  printedPageNumber: number | null;
   partTitle?: string;
   chapterLabel?: string;
   chapterTitle?: string;
@@ -798,6 +803,54 @@ export interface PaginatedBookSheet {
 export interface PaginatedBookResult {
   tocEntries: BookTocEntry[];
   pages: PaginatedBookSheet[];
+}
+
+export function resolvePageNumberPlacement(
+  position: PageNumberPosition | undefined,
+  displayNumber: number,
+): { zone: 'top' | 'bottom'; align: 'left' | 'center' | 'right' } {
+  const isEven = displayNumber % 2 === 0;
+  switch (position) {
+    case 'bottom-left':
+      return { zone: 'bottom', align: 'left' };
+    case 'bottom-right':
+      return { zone: 'bottom', align: 'right' };
+    case 'bottom-outside':
+      return { zone: 'bottom', align: isEven ? 'left' : 'right' };
+    case 'top-left':
+      return { zone: 'top', align: 'left' };
+    case 'top-right':
+      return { zone: 'top', align: 'right' };
+    case 'top-outside':
+      return { zone: 'top', align: isEven ? 'left' : 'right' };
+    case 'bottom-center':
+    default:
+      return { zone: 'bottom', align: 'center' };
+  }
+}
+
+export function resolveStartNumberingSheetIndex(
+  firstChapterSheetIndex: number,
+  startMode: PageNumberStartMode | undefined,
+  customSheet: number | undefined,
+): number {
+  if (startMode === 'first-chapter') return Math.max(1, firstChapterSheetIndex);
+  if (startMode === 'custom-sheet') return Math.max(1, Math.round(customSheet ?? 1));
+  return 1;
+}
+
+export function computeDisplayedPageNumber(
+  sheetIndex: number,
+  startSheetIndex: number,
+  typo: Pick<TypographyConfig, 'includePageNumbers' | 'pageNumberStartValue' | 'pageNumberRestartAtOne'>,
+): number | null {
+  if (typo.includePageNumbers === false) return null;
+  if (sheetIndex < startSheetIndex) return null;
+  const startVal = Math.max(1, Math.round(typo.pageNumberStartValue ?? 1));
+  if (typo.pageNumberRestartAtOne !== false) {
+    return startVal + (sheetIndex - startSheetIndex);
+  }
+  return startVal + (sheetIndex - 1);
 }
 
 export function computeBookPagination(project: BookProject): PaginatedBookResult {
@@ -813,23 +866,31 @@ export function computeBookPagination(project: BookProject): PaginatedBookResult
 
   let pageCursor = 1;
   const pages: PaginatedBookSheet[] = [];
-  const tocEntries: BookTocEntry[] = [];
+  const rawTocEntries: Array<BookTocEntry & { sheetIndex: number }> = [];
 
   if (includeFront) {
+    const sIdx = pageCursor++;
     pages.push({
       kind: 'front-matter',
-      pageNumber: pageCursor++,
+      sheetIndex: sIdx,
+      pageNumber: sIdx,
+      printedPageNumber: sIdx,
       blocks: [],
     });
   }
 
   if (includeToc) {
+    const sIdx = pageCursor++;
     pages.push({
       kind: 'toc',
-      pageNumber: pageCursor++,
+      sheetIndex: sIdx,
+      pageNumber: sIdx,
+      printedPageNumber: sIdx,
       blocks: [],
     });
   }
+
+  const firstChapterSheetIndex = pageCursor;
 
   let chapNum = 0;
   for (const part of project.parts) {
@@ -837,11 +898,12 @@ export function computeBookPagination(project: BookProject): PaginatedBookResult
       chapNum++;
       const chLabel = formatChapterLabel(chapNum, typo.chapterNumeralStyle);
       const chTitle = typo.smartTypography ? applySmartTypography(chapter.title) : chapter.title;
-      tocEntries.push({
+      rawTocEntries.push({
         partTitle: part.title,
         chapterLabel: chLabel,
         chapterTitle: chTitle,
         pageNumber: pageCursor,
+        sheetIndex: pageCursor,
       });
 
       const allBlocks: BookPageBlock[] = [];
@@ -884,9 +946,12 @@ export function computeBookPagination(project: BookProject): PaginatedBookResult
           blk.kind === 'scene-break' ? 3 : Math.max(1, Math.ceil(plainLen / charsPerLine)) + 1;
 
         if (currentBlocks.length > 0 && usedLines + estLines > linesPerPage) {
+          const sIdx = pageCursor++;
           pages.push({
             kind: 'chapter',
-            pageNumber: pageCursor++,
+            sheetIndex: sIdx,
+            pageNumber: sIdx,
+            printedPageNumber: sIdx,
             partTitle: part.title,
             chapterLabel: chLabel,
             chapterTitle: chTitle,
@@ -902,9 +967,12 @@ export function computeBookPagination(project: BookProject): PaginatedBookResult
       }
 
       if (currentBlocks.length > 0 || isFirstSheetOfChapter) {
+        const sIdx = pageCursor++;
         pages.push({
           kind: 'chapter',
-          pageNumber: pageCursor++,
+          sheetIndex: sIdx,
+          pageNumber: sIdx,
+          printedPageNumber: sIdx,
           partTitle: part.title,
           chapterLabel: chLabel,
           chapterTitle: chTitle,
@@ -914,6 +982,27 @@ export function computeBookPagination(project: BookProject): PaginatedBookResult
       }
     }
   }
+
+  const startSheetIdx = resolveStartNumberingSheetIndex(
+    firstChapterSheetIndex,
+    typo.pageNumberStartMode,
+    typo.pageNumberStartSheet,
+  );
+  for (const sheet of pages) {
+    const displayed = computeDisplayedPageNumber(sheet.sheetIndex, startSheetIdx, typo);
+    sheet.printedPageNumber = displayed;
+    sheet.pageNumber = displayed ?? sheet.sheetIndex;
+  }
+
+  const tocEntries: BookTocEntry[] = rawTocEntries.map((entry) => {
+    const displayed = computeDisplayedPageNumber(entry.sheetIndex, startSheetIdx, typo);
+    return {
+      partTitle: entry.partTitle,
+      chapterLabel: entry.chapterLabel,
+      chapterTitle: entry.chapterTitle,
+      pageNumber: displayed ?? entry.sheetIndex,
+    };
+  });
 
   return { tocEntries, pages };
 }
@@ -929,13 +1018,25 @@ export function buildPrintableBookHtml(project: BookProject): string {
 
   const renderInline = (raw: string) => inlineMarkdownToXhtml(raw);
 
+  const renderPageNumberBox = (num: number | null, zone: 'top' | 'bottom') => {
+    if (!showPageNumbers || num === null) return zone === 'bottom' ? '<div class="page-footer"></div>' : '';
+    const pos = resolvePageNumberPlacement(typo.pageNumberPosition, num);
+    if (pos.zone !== zone) return zone === 'bottom' ? '<div class="page-footer"></div>' : '';
+    const cls = zone === 'top' ? 'page-top-num' : 'page-footer';
+    return `<div class="${cls}" style="text-align:${pos.align}">${num}</div>`;
+  };
+
   const sheetHtml = pages
     .map((sheet) => {
+      const topNum = renderPageNumberBox(sheet.printedPageNumber, 'top');
+      const botNum = renderPageNumberBox(sheet.printedPageNumber, 'bottom');
+
       if (sheet.kind === 'front-matter') {
         const credits = (project.collaborators ?? [])
           .map((c) => `<p class="credit-line">${escapeXmlText(COLLABORATOR_ROLE_LABELS[c.role])}: ${escapeXmlText(c.creditLine)}</p>`)
           .join('');
         return `<section class="book-sheet front-sheet">
+          ${topNum}
           <div class="front-top">
             <h1 class="front-title">${escapeXmlText(typo.smartTypography ? applySmartTypography(project.title) : project.title)}</h1>
             ${project.subtitle ? `<p class="front-subtitle">${escapeXmlText(typo.smartTypography ? applySmartTypography(project.subtitle) : project.subtitle)}</p>` : ''}
@@ -945,7 +1046,7 @@ export function buildPrintableBookHtml(project: BookProject): string {
             ${project.dedication ? `<p class="front-dedication">${escapeXmlText(project.dedication)}</p>` : ''}
             <p class="front-copy">${escapeXmlText(project.copyrightNotice)}</p>
             ${credits}
-            ${showPageNumbers ? `<div class="page-footer">${sheet.pageNumber}</div>` : '<div class="page-footer"></div>'}
+            ${botNum}
           </div>
         </section>`;
       }
@@ -962,11 +1063,12 @@ export function buildPrintableBookHtml(project: BookProject): string {
           .join('');
         return `<section class="book-sheet">
           <div>
+            ${topNum}
             <p class="chapter-kicker">Contents</p>
             <h2 class="chapter-title">Table of Contents</h2>
             <div class="toc-list">${tocRows}</div>
           </div>
-          ${showPageNumbers ? `<div class="page-footer">${sheet.pageNumber}</div>` : '<div class="page-footer"></div>'}
+          ${botNum}
         </section>`;
       }
 
@@ -992,12 +1094,13 @@ export function buildPrintableBookHtml(project: BookProject): string {
 
       return `<section class="book-sheet">
         <div>
+          ${topNum}
           ${arcBanner}
           ${typo.runningHeader ? `<div class="running-head"><span>${escapeXmlText(penName)}</span><span>${escapeXmlText(project.title)}</span></div>` : ''}
           ${sheet.isChapterStart ? `<p class="chapter-kicker">${escapeXmlText(sheet.chapterLabel ?? '')}</p><h2 class="chapter-title">${escapeXmlText(sheet.chapterTitle ?? '')}</h2>` : ''}
           <div class="book-prose">${bodyHtml}</div>
         </div>
-        ${showPageNumbers ? `<div class="page-footer">${sheet.pageNumber}</div>` : '<div class="page-footer"></div>'}
+        ${botNum}
       </section>`;
     })
     .join('\n');
@@ -1103,6 +1206,12 @@ export function buildPrintableBookHtml(project: BookProject): string {
     color: #6b685f;
     font-variant-numeric: tabular-nums;
     padding-top: 8pt;
+  }
+  .page-top-num {
+    font-size: 8.5pt;
+    color: #6b685f;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 6pt;
   }
 </style>
 </head>

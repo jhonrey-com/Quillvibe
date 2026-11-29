@@ -1,4 +1,4 @@
-import { defaultBookCover } from './cover';
+import { defaultBookCover, ensureCoverDefaults } from './cover';
 import { seedGraphFromProject } from './graph';
 import { ensureAuthorIdentity, stripPrivateAuthorSecrets } from './identity';
 import { createPartNode, newId } from './manuscript';
@@ -63,9 +63,7 @@ export function normalizeProjectDefaults(raw: BookProject): BookProject {
   if (!next.storyGraph) {
     next.storyGraph = seedGraphFromProject(next);
   }
-  if (!next.cover) {
-    next.cover = defaultBookCover(next);
-  }
+  next.cover = ensureCoverDefaults(next.cover ?? defaultBookCover(next), next);
   if (!next.publishing) {
     next.publishing = {
       imprintName: 'Independent',
@@ -89,6 +87,15 @@ export function normalizeProjectDefaults(raw: BookProject): BookProject {
     includeFrontMatter: typo.includeFrontMatter ?? true,
     includeTableOfContents: typo.includeTableOfContents ?? true,
     includePageNumbers: typo.includePageNumbers ?? true,
+    pageNumberStartMode: typo.pageNumberStartMode || 'first-page',
+    pageNumberStartSheet: Number.isFinite(typo.pageNumberStartSheet)
+      ? Math.max(1, Math.round(typo.pageNumberStartSheet!))
+      : 1,
+    pageNumberRestartAtOne: typo.pageNumberRestartAtOne ?? true,
+    pageNumberStartValue: Number.isFinite(typo.pageNumberStartValue)
+      ? Math.max(1, Math.round(typo.pageNumberStartValue!))
+      : 1,
+    pageNumberPosition: typo.pageNumberPosition || 'bottom-center',
   };
   return next;
 }

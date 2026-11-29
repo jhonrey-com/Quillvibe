@@ -5,6 +5,7 @@ import {
   convertSceneProseToParagraphs,
   escapeXmlText,
   formatChapterLabel,
+  resolvePageNumberPlacement,
 } from './export';
 import type { BookProject } from './types';
 
@@ -75,13 +76,15 @@ function renderParagraphXml(text: string, opts?: { style?: string; align?: 'left
   return `<w:p>${pPr}${runs}</w:p>`;
 }
 
-function buildContentTypesXml(): string {
+function buildContentTypesXml(hasFooter: boolean, hasHeader: boolean): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  ${hasFooter ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' : ''}
+  ${hasHeader ? '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>' : ''}
 </Types>`;
 }
 
@@ -92,11 +95,23 @@ function buildRootRelsXml(): string {
 </Relationships>`;
 }
 
-function buildDocumentRelsXml(): string {
+function buildDocumentRelsXml(hasFooter: boolean, hasHeader: boolean): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  ${hasFooter ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' : ''}
+  ${hasHeader ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>' : ''}
 </Relationships>`;
+}
+
+function buildPageNumberXml(tag: 'w:ftr' | 'w:hdr', align: 'left' | 'center' | 'right'): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p>
+    <w:pPr><w:jc w:val="${align}"/></w:pPr>
+    <w:fldSimple w:instr=" PAGE "/>
+  </w:p>
+</${tag}>`;
 }
 
 function buildStylesXml(): string {
@@ -247,11 +262,27 @@ function buildDocumentXml(project: BookProject): string {
     }
   }
 
+  const includeNums = project.typography.includePageNumbers !== false;
+  const placement = resolvePageNumberPlacement(project.typography.pageNumberPosition, 1);
+  const startVal = Math.max(1, Math.round(project.typography.pageNumberStartValue ?? 1));
+  const titlePg =
+    project.typography.pageNumberStartMode === 'first-chapter' ||
+    (project.typography.pageNumberStartMode === 'custom-sheet' && (project.typography.pageNumberStartSheet ?? 1) > 1);
+  const sectRef =
+    includeNums
+      ? placement.zone === 'top'
+        ? '<w:headerReference w:type="default" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId3"/>'
+        : '<w:footerReference w:type="default" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId2"/>'
+      : '';
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
     ${bodyNodes.join('\n    ')}
     <w:sectPr>
+      ${sectRef}
+      ${titlePg ? '<w:titlePg/>' : ''}
+      ${includeNums ? `<w:pgNumType w:start="${startVal}"/>` : ''}
       <w:pgSz w:w="12240" w:h="15840"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
     </w:sectPr>
@@ -265,13 +296,24 @@ function buildDocumentXml(project: BookProject): string {
  */
 export function buildDocxBytes(project: BookProject): Uint8Array {
   const encoder = new TextEncoder();
-  return buildStoredZip([
-    { name: '[Content_Types].xml', data: encoder.encode(buildContentTypesXml()) },
+  const includeNums = project.typography.includePageNumbers !== false;
+  const placement = resolvePageNumberPlacement(project.typography.pageNumberPosition, 1);
+  const hasFooter = includeNums && placement.zone === 'bottom';
+  const hasHeader = includeNums && placement.zone === 'top';
+  const entries = [
+    { name: '[Content_Types].xml', data: encoder.encode(buildContentTypesXml(hasFooter, hasHeader)) },
     { name: '_rels/.rels', data: encoder.encode(buildRootRelsXml()) },
-    { name: 'word/_rels/document.xml.rels', data: encoder.encode(buildDocumentRelsXml()) },
+    { name: 'word/_rels/document.xml.rels', data: encoder.encode(buildDocumentRelsXml(hasFooter, hasHeader)) },
     { name: 'word/styles.xml', data: encoder.encode(buildStylesXml()) },
     { name: 'word/document.xml', data: encoder.encode(buildDocumentXml(project)) },
-  ]);
+  ];
+  if (hasFooter) {
+    entries.push({ name: 'word/footer1.xml', data: encoder.encode(buildPageNumberXml('w:ftr', placement.align)) });
+  }
+  if (hasHeader) {
+    entries.push({ name: 'word/header1.xml', data: encoder.encode(buildPageNumberXml('w:hdr', placement.align)) });
+  }
+  return buildStoredZip(entries);
 }
 
 export function buildDocxBlob(project: BookProject): Blob {

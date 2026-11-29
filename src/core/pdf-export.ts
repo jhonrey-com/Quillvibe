@@ -1,5 +1,12 @@
 import { COLLABORATOR_ROLE_LABELS } from './collab';
-import { applySmartTypography, formatChapterLabel, TRIM_SPECS } from './export';
+import {
+  applySmartTypography,
+  computeDisplayedPageNumber,
+  formatChapterLabel,
+  resolvePageNumberPlacement,
+  resolveStartNumberingSheetIndex,
+  TRIM_SPECS,
+} from './export';
 import { ensureAuthorIdentity } from './identity';
 import type { BookProject } from './types';
 import { APP_VERSION } from './version';
@@ -16,6 +23,7 @@ interface PdfPage {
   runs: PdfTextRun[];
   rules?: Array<{ x1: number; y1: number; x2: number; y2: number; width: number }>;
   footer?: string;
+  pageNumber?: number;
   header?: string;
 }
 
@@ -274,7 +282,8 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     }
   }
 
-  const tocEntries: Array<{ label: string; title: string; pageNumber: number }> = [];
+  const tocEntries: Array<{ label: string; title: string; sheetIndex: number }> = [];
+  const firstChapterSheetIndex = pages.length + 1;
   let chapterCounter = 0;
 
   for (const part of project.parts) {
@@ -297,14 +306,11 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
         header: runningHeaderText,
       };
       pages.push(curPage);
-      const bookBodyPageNo = pages.length;
-      if (project.typography.includePageNumbers) {
-        curPage.footer = String(bookBodyPageNo);
-      }
+      const bookBodySheetIdx = pages.length;
       tocEntries.push({
         label: chLabel,
         title: chapter.title,
-        pageNumber: bookBodyPageNo,
+        sheetIndex: bookBodySheetIdx,
       });
 
       let y = topY - 38;
@@ -329,9 +335,6 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
             header: runningHeaderText,
           };
           pages.push(curPage);
-          if (project.typography.includePageNumbers) {
-            curPage.footer = String(pages.length);
-          }
           y = topY - 12;
         }
       };
@@ -382,6 +385,19 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
     }
   }
 
+  const startSheetIdx = resolveStartNumberingSheetIndex(
+    firstChapterSheetIndex,
+    project.typography.pageNumberStartMode,
+    project.typography.pageNumberStartSheet,
+  );
+  pages.forEach((p, idx) => {
+    const displayed = computeDisplayedPageNumber(idx + 1, startSheetIdx, project.typography);
+    if (displayed !== null) {
+      p.pageNumber = displayed;
+      p.footer = String(displayed);
+    }
+  });
+
   // Populate multi-page TOC placeholders if enabled
   if (project.typography.includeTableOfContents && tocPages.length > 0) {
     tocPages.forEach((tocPage, pIdx) => {
@@ -390,7 +406,10 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
       tocY -= 28;
       const slice = tocEntries.slice(pIdx * tocPerPage, (pIdx + 1) * tocPerPage);
       for (const item of slice) {
-        const pageNum = String(item.pageNumber);
+        const dispNum =
+          computeDisplayedPageNumber(item.sheetIndex, startSheetIdx, project.typography) ??
+          item.sheetIndex;
+        const pageNum = String(dispNum);
         const numW = measureTextPt(pageNum, 10.5, false);
         const leftText = truncateTextToWidth(
           `${item.label} — ${item.title}`,
@@ -447,12 +466,19 @@ export function buildTypesetPdfBytes(project: BookProject): Uint8Array {
         enc.encode(` Tj 0 0 0 rg ET\n`),
       );
     }
-    if (page.footer) {
+    if (page.footer && page.pageNumber !== undefined) {
       const fSize = 9;
       const fW = measureTextPt(page.footer, fSize);
-      const fx = (pageW - fW) / 2;
+      const pos = resolvePageNumberPlacement(project.typography.pageNumberPosition, page.pageNumber);
+      const fx =
+        pos.align === 'left'
+          ? marginPt
+          : pos.align === 'right'
+            ? pageW - marginPt - fW
+            : (pageW - fW) / 2;
+      const fy = pos.zone === 'top' ? pageH - marginPt * 0.55 : marginPt * 0.52;
       streamChunks.push(
-        enc.encode(`BT /F1 ${fSize} Tf 0.28 0.28 0.28 rg 1 0 0 1 ${fx.toFixed(2)} ${(marginPt * 0.52).toFixed(2)} Tm `),
+        enc.encode(`BT /F1 ${fSize} Tf 0.28 0.28 0.28 rg 1 0 0 1 ${fx.toFixed(2)} ${fy.toFixed(2)} Tm `),
         encodeWinAnsiPdfLiteral(page.footer),
         enc.encode(` Tj 0 0 0 rg ET\n`),
       );

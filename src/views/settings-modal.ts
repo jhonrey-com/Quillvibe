@@ -1,6 +1,6 @@
 import type { AppActions } from '../core/app-context';
-import { ALARM_RINGTONES, playRingtonePreview } from '../core/alarm';
 import { exportGenericFile, getDesktopRuntimeInfo, isTauriRuntime } from '../core/bridge';
+import { buildAlarmRingtoneControls } from '../ui/immersive-hud';
 import {
   buildPortableMigrationJson,
   buildPortableMigrationMarkdown,
@@ -31,7 +31,6 @@ import {
   isPrereleaseVersion,
 } from '../core/version';
 import type {
-  AlarmRingtoneId,
   AppThemeId,
   EditorialStage,
   ExportFormatId,
@@ -991,27 +990,6 @@ export function renderSettingsPageView(container: HTMLElement, actions: AppActio
         },
       });
 
-      const ringtoneSel = el(
-        'select',
-        {
-          className: 'bv-input',
-          id: 'qv-set-ringtone',
-          on: {
-            change: () => {
-              const id = ringtoneSel.value as AlarmRingtoneId;
-              actions.updateSettings({ alarmRingtone: id });
-              playRingtonePreview(id, actions.getState().settings.alarmVolume);
-            },
-          },
-        },
-        ...ALARM_RINGTONES.map((rt) =>
-          el('option', {
-            text: rt.label,
-            attrs: { value: rt.id, selected: settings.alarmRingtone === rt.id },
-          }),
-        ),
-      );
-
       const volLabel = el('label', {
         className: 'bv-label',
         attrs: { for: 'qv-set-alarm-vol' },
@@ -1147,27 +1125,8 @@ export function renderSettingsPageView(container: HTMLElement, actions: AppActio
             el(
               'div',
               { className: 'bv-field' },
-              el('label', { className: 'bv-label', attrs: { for: 'qv-set-ringtone' }, text: 'Alarm Clock Ringtone' }),
-              el(
-                'div',
-                { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-                ringtoneSel,
-                el(
-                  'button',
-                  {
-                    className: 'bv-btn qv-ringtone-preview-btn',
-                    attrs: { type: 'button', 'aria-label': 'Preview selected alarm ringtone' },
-                    on: {
-                      click: () => {
-                        const s = actions.getState().settings;
-                        playRingtonePreview(s.alarmRingtone, s.alarmVolume);
-                      },
-                    },
-                  },
-                  icon('volume', 14),
-                  el('span', { text: 'Preview' }),
-                ),
-              ),
+              el('label', { className: 'bv-label', attrs: { for: 'qv-set-ringtone' }, text: 'Alarm Clock Ringtone & Device Sounds' }),
+              buildAlarmRingtoneControls(actions, { selectId: 'qv-set-ringtone' }),
             ),
             el('div', { className: 'bv-field' }, volLabel, volSlider),
           ),

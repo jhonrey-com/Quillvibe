@@ -4,7 +4,9 @@ import { getProjectWordCount, newId } from './manuscript';
 import type {
   BookCoverConfig,
   BookProject,
+  CoverBarcodeConfig,
   CoverBlendMode,
+  CoverFaceBlockKey,
   CoverFaceId,
   CoverGraphicLayer,
   CoverPathLayer,
@@ -19,15 +21,29 @@ export interface CoverTemplatePreset {
   id: CoverTemplateId;
   label: string;
   backgroundColor: string;
+  gradientEndColor?: string;
+  bgMode?: 'solid' | 'linear-gradient' | 'radial-gradient';
+  bgGradientAngle?: number;
   accentColor: string;
   textColor: string;
 }
 
 export const COVER_TEMPLATES: readonly CoverTemplatePreset[] = [
   {
+    id: 'blank',
+    label: 'Blank Canvas',
+    backgroundColor: '#101218',
+    bgMode: 'solid',
+    accentColor: '#c7a97b',
+    textColor: '#f2ede2',
+  },
+  {
     id: 'obsidian-foil',
     label: 'Obsidian & Brass Foil',
     backgroundColor: '#0d0f14',
+    gradientEndColor: '#1a1f2d',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 155,
     accentColor: '#c7a97b',
     textColor: '#f2ede2',
   },
@@ -35,13 +51,93 @@ export const COVER_TEMPLATES: readonly CoverTemplatePreset[] = [
     id: 'ivory-classic',
     label: 'Ivory Literary Classic',
     backgroundColor: '#f6f2e9',
+    gradientEndColor: '#e8dfce',
+    bgMode: 'radial-gradient',
     accentColor: '#7a2e2e',
     textColor: '#15161a',
+  },
+  {
+    id: 'art-deco-arch',
+    label: 'Gilded Deco Arch',
+    backgroundColor: '#0c131d',
+    gradientEndColor: '#162436',
+    bgMode: 'radial-gradient',
+    accentColor: '#d9b56c',
+    textColor: '#f7f1e3',
+  },
+  {
+    id: 'celestial-astrolabe',
+    label: 'Celestial Astrolabe',
+    backgroundColor: '#090d1b',
+    gradientEndColor: '#1b2747',
+    bgMode: 'radial-gradient',
+    accentColor: '#e2c27a',
+    textColor: '#f3f5fa',
+  },
+  {
+    id: 'botanical-emblem',
+    label: 'Botanical Laurel',
+    backgroundColor: '#12211a',
+    gradientEndColor: '#0b1410',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 165,
+    accentColor: '#b7ce9e',
+    textColor: '#f2efe6',
+  },
+  {
+    id: 'noir-thriller',
+    label: 'Noir Diagonal Split',
+    backgroundColor: '#0f1014',
+    gradientEndColor: '#251418',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 135,
+    accentColor: '#d14b46',
+    textColor: '#f5f5f7',
+  },
+  {
+    id: 'swiss-grid',
+    label: 'Swiss Typography',
+    backgroundColor: '#eae6dc',
+    gradientEndColor: '#dcd5c7',
+    bgMode: 'solid',
+    accentColor: '#b83a2d',
+    textColor: '#141518',
+  },
+  {
+    id: 'imperial-crest',
+    label: 'Imperial Royal Crest',
+    backgroundColor: '#1d1016',
+    gradientEndColor: '#361722',
+    bgMode: 'radial-gradient',
+    accentColor: '#dfb874',
+    textColor: '#faf3e6',
+  },
+  {
+    id: 'sci-fi-monolith',
+    label: 'Orbital Monolith',
+    backgroundColor: '#080e14',
+    gradientEndColor: '#13283b',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 180,
+    accentColor: '#69b8d9',
+    textColor: '#edf6fc',
+  },
+  {
+    id: 'vintage-manuscript',
+    label: 'Archival Folio Plate',
+    backgroundColor: '#231b15',
+    gradientEndColor: '#140f0c',
+    bgMode: 'radial-gradient',
+    accentColor: '#cfa773',
+    textColor: '#f3eadb',
   },
   {
     id: 'editorial-band',
     label: 'Slate Editorial Band',
     backgroundColor: '#161b24',
+    gradientEndColor: '#0f131a',
+    bgMode: 'linear-gradient',
+    bgGradientAngle: 170,
     accentColor: '#e8e2d5',
     textColor: '#ffffff',
   },
@@ -49,6 +145,7 @@ export const COVER_TEMPLATES: readonly CoverTemplatePreset[] = [
     id: 'full-bleed',
     label: 'Full-Bleed Artwork',
     backgroundColor: '#101218',
+    bgMode: 'solid',
     accentColor: '#e5d4b3',
     textColor: '#ffffff',
   },
@@ -56,6 +153,7 @@ export const COVER_TEMPLATES: readonly CoverTemplatePreset[] = [
     id: 'minimal-spine',
     label: 'Minimal Swiss Frame',
     backgroundColor: '#121316',
+    bgMode: 'solid',
     accentColor: '#67b08c',
     textColor: '#eceef2',
   },
@@ -91,6 +189,78 @@ export const BUILT_IN_COVER_ORNAMENTS: readonly BuiltInOrnament[] = [
     name: 'Typographic Arch',
     svgMarkup:
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120" height="80" fill="none"><path d="M16 70V34A44 44 0 0 1 104 34V70" stroke="#c7a97b" stroke-width="1.8"/><line x1="10" y1="70" x2="110" y2="70" stroke="#c7a97b" stroke-width="1.4"/></svg>',
+  },
+  {
+    id: 'orn-astrolabe',
+    name: 'Celestial Astrolabe',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" fill="none"><circle cx="50" cy="50" r="42" stroke="#c7a97b" stroke-width="1.5"/><circle cx="50" cy="50" r="30" stroke="#c7a97b" stroke-width="1" stroke-dasharray="3 3"/><ellipse cx="50" cy="50" rx="42" ry="16" transform="rotate(30 50 50)" stroke="#e8e2d5" stroke-width="1.1"/><ellipse cx="50" cy="50" rx="42" ry="16" transform="rotate(-30 50 50)" stroke="#e8e2d5" stroke-width="1.1"/><circle cx="50" cy="50" r="5" fill="#c7a97b"/></svg>',
+  },
+  {
+    id: 'orn-laurel',
+    name: 'Laurel Wreath',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90" width="120" height="90" fill="none"><path d="M56 76C34 70 20 50 22 24" stroke="#c7a97b" stroke-width="1.8"/><path d="M64 76C86 70 100 50 98 24" stroke="#c7a97b" stroke-width="1.8"/><path d="M22 36c8-2 12-8 10-16-6 3-10 9-10 16zm2 16c8 0 14-5 14-13-7 1-12 6-14 13zm9 14c7 1 13-3 15-10-6 0-12 4-15 10z" fill="#c7a97b"/><path d="M98 36c-8-2-12-8-10-16 6 3 10 9 10 16zm-2 16c-8 0-14-5-14-13 7 1 12 6 14 13zm-9 14c-7 1-13-3-15-10 6 0 12 4 15 10z" fill="#c7a97b"/></svg>',
+  },
+  {
+    id: 'orn-crest',
+    name: 'Heraldic Shield Crest',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 96" width="80" height="96" fill="none"><path d="M14 14h52v34c0 20-26 34-26 34S14 68 14 48V14z" stroke="#c7a97b" stroke-width="2.2"/><path d="M22 22h36v25c0 14-18 24-18 24S22 61 22 47V22z" stroke="#e8e2d5" stroke-width="1.2"/><line x1="40" y1="22" x2="40" y2="71" stroke="#c7a97b" stroke-width="1.2"/><line x1="22" y1="42" x2="58" y2="42" stroke="#c7a97b" stroke-width="1.2"/></svg>',
+  },
+  {
+    id: 'orn-sunburst',
+    name: 'Art Deco Sunburst',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 70" width="120" height="70" fill="none"><path d="M10 60H110" stroke="#c7a97b" stroke-width="2"/><path d="M36 60a24 24 0 0 1 48 0" stroke="#c7a97b" stroke-width="1.8"/><line x1="60" y1="10" x2="60" y2="30" stroke="#c7a97b" stroke-width="1.8"/><line x1="32" y1="20" x2="44" y2="36" stroke="#c7a97b" stroke-width="1.5"/><line x1="88" y1="20" x2="76" y2="36" stroke="#c7a97b" stroke-width="1.5"/><line x1="16" y1="40" x2="34" y2="48" stroke="#e8e2d5" stroke-width="1.4"/><line x1="104" y1="40" x2="86" y2="48" stroke="#e8e2d5" stroke-width="1.4"/></svg>',
+  },
+  {
+    id: 'orn-sprig',
+    name: 'Botanical Sprig',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 110" width="80" height="110" fill="none"><path d="M40 98C38 66 42 38 40 12" stroke="#c7a97b" stroke-width="1.8"/><path d="M40 72c-14-4-20-12-18-22 10 2 16 10 18 22z" stroke="#c7a97b" stroke-width="1.4"/><path d="M40 54c14-4 20-12 18-22-10 2-16 10-18 22z" stroke="#c7a97b" stroke-width="1.4"/><path d="M40 36c-12-3-16-10-14-18 8 2 13 8 14 18z" fill="#c7a97b"/></svg>',
+  },
+  {
+    id: 'orn-waxseal',
+    name: 'Foil Wax Seal',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="80" height="80" fill="none"><circle cx="40" cy="40" r="28" stroke="#c7a97b" stroke-width="2.4"/><circle cx="40" cy="40" r="21" stroke="#c7a97b" stroke-width="1.2" stroke-dasharray="4 3"/><polygon points="40,25 44,35 55,35 46,42 49,53 40,46 31,53 34,42 25,35 36,35" stroke="#e8e2d5" stroke-width="1.4"/></svg>',
+  },
+  {
+    id: 'orn-key',
+    name: 'Library Key',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 48" width="120" height="48" fill="none"><circle cx="26" cy="24" r="14" stroke="#c7a97b" stroke-width="2.2"/><circle cx="26" cy="24" r="6" stroke="#c7a97b" stroke-width="1.4"/><line x1="40" y1="24" x2="108" y2="24" stroke="#c7a97b" stroke-width="2.2"/><path d="M88 24v12M100 24v10" stroke="#c7a97b" stroke-width="2.2"/></svg>',
+  },
+  {
+    id: 'orn-crown',
+    name: 'Sovereign Crown',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64" width="96" height="64" fill="none"><path d="M12 48L18 20L36 34L48 14L60 34L78 20L84 48H12Z" stroke="#c7a97b" stroke-width="2" stroke-linejoin="round"/><line x1="12" y1="54" x2="84" y2="54" stroke="#e8e2d5" stroke-width="1.8"/><circle cx="48" cy="10" r="3" fill="#c7a97b"/></svg>',
+  },
+  {
+    id: 'orn-hourglass',
+    name: 'Timepiece Hourglass',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 96" width="64" height="96" fill="none"><line x1="14" y1="12" x2="50" y2="12" stroke="#c7a97b" stroke-width="2.4"/><line x1="14" y1="84" x2="50" y2="84" stroke="#c7a97b" stroke-width="2.4"/><path d="M18 12c0 22 14 28 14 36s-14 14-14 36M46 12c0 22-14 28-14 36s14 14 14 36" stroke="#c7a97b" stroke-width="1.8"/></svg>',
+  },
+  {
+    id: 'orn-moons',
+    name: 'Lunar Cycle',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 44" width="180" height="44" fill="none"><circle cx="90" cy="22" r="14" stroke="#c7a97b" stroke-width="1.6" fill="#c7a97b" fill-opacity="0.25"/><path d="M52 10a12 12 0 1 0 0 24 9 12 0 0 1 0-24z" stroke="#c7a97b" stroke-width="1.5"/><path d="M128 10a12 12 0 1 1 0 24 9 12 0 0 0 0-24z" stroke="#c7a97b" stroke-width="1.5"/><circle cx="24" cy="22" r="5" stroke="#c7a97b" stroke-width="1.3"/><circle cx="156" cy="22" r="5" stroke="#c7a97b" stroke-width="1.3"/></svg>',
+  },
+  {
+    id: 'orn-labyrinth',
+    name: 'Corner Filigree Rule',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="80" height="80" fill="none"><path d="M10 70V10h60" stroke="#c7a97b" stroke-width="2.2"/><path d="M20 70V20h50" stroke="#c7a97b" stroke-width="1.2"/><rect x="10" y="10" width="16" height="16" stroke="#e8e2d5" stroke-width="1.4"/></svg>',
+  },
+  {
+    id: 'orn-swords',
+    name: 'Crossed Blades Crest',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 84" width="84" height="84" fill="none"><line x1="16" y1="68" x2="68" y2="16" stroke="#e8e2d5" stroke-width="2.2"/><line x1="68" y1="68" x2="16" y2="16" stroke="#e8e2d5" stroke-width="2.2"/><line x1="14" y1="54" x2="30" y2="70" stroke="#c7a97b" stroke-width="2"/><line x1="70" y1="54" x2="54" y2="70" stroke="#c7a97b" stroke-width="2"/><polygon points="42,32 52,42 42,52 32,42" stroke="#c7a97b" stroke-width="1.6" fill="none"/></svg>',
   },
 ];
 
@@ -239,13 +409,19 @@ export function createShapeLayer(
     line: 'Rule Line',
     frame: 'Border Frame',
     badge: 'Edition Pill',
+    diamond: 'Diamond Crest',
+    octagon: 'Octagon Medallion',
+    arch: 'Cathedral Arch',
+    'double-frame': 'Double Foil Frame',
+    plaque: 'Notched Plaque',
+    ribbon: 'Banner Ribbon',
   };
   const isLine = shape === 'line';
   const isCircle = shape === 'circle';
-  const isFrame = shape === 'frame';
-  const isBadge = shape === 'badge';
+  const isFrame = shape === 'frame' || shape === 'double-frame' || shape === 'arch' || shape === 'plaque';
+  const isBadge = shape === 'badge' || shape === 'ribbon';
   const isArrow = shape === 'arrow';
-  const isStarOrPoly = shape === 'star' || shape === 'polygon' || shape === 'triangle';
+  const isStarOrPoly = shape === 'star' || shape === 'polygon' || shape === 'triangle' || shape === 'diamond' || shape === 'octagon';
   return {
     id: newId('csl'),
     face,
@@ -253,16 +429,18 @@ export function createShapeLayer(
     shape,
     xPct: 50,
     yPct: isBadge ? 18 : 52,
-    widthPct: isFrame ? 84 : isCircle ? 26 : isLine ? 62 : isBadge ? 38 : isArrow ? 42 : isStarOrPoly ? 24 : 48,
-    heightPct: isFrame ? 86 : isCircle ? 18 : isLine ? 1.5 : isBadge ? 7 : isArrow ? 14 : isStarOrPoly ? 16 : 22,
+    widthPct: isFrame ? 84 : isCircle ? 26 : isLine ? 62 : isBadge ? 42 : isArrow ? 42 : isStarOrPoly ? 26 : 48,
+    heightPct: isFrame ? 86 : isCircle ? 18 : isLine ? 1.5 : isBadge ? 8 : isArrow ? 14 : isStarOrPoly ? 18 : 22,
     fillColor: isFrame || isLine ? 'transparent' : accentColor,
     strokeColor: accentColor,
     strokeWidth: isFrame || isLine ? 2 : 0,
+    strokeDash: 'solid',
     cornerRadius: isCircle ? 999 : isBadge ? 999 : shape === 'rounded-rect' ? 14 : 0,
     rotationDeg: 0,
     opacity: isFrame || isLine ? 0.9 : 0.35,
     visible: true,
     locked: false,
+    zIndex: 20,
   };
 }
 
@@ -428,17 +606,422 @@ export function computeSmartAlignSnap(
   return { xPct: outX, yPct: outY, guideX, guideY };
 }
 
-export function computeCoverBackgroundCss(cover: BookCoverConfig, baseColor: string): string {
-  const mode = cover.bgMode ?? 'solid';
-  const end = cover.bgGradientEnd || cover.accentColor || '#1e2432';
-  const angle = cover.bgGradientAngle ?? 155;
-  if (mode === 'linear-gradient') {
-    return `linear-gradient(${angle}deg, ${baseColor}, ${end})`;
+export interface ResolvedFaceBackdrop {
+  baseColor: string;
+  bgMode: 'solid' | 'linear-gradient' | 'radial-gradient';
+  gradientEnd: string;
+  gradientAngle: number;
+  imageDataUrl: string;
+  overlayOpacity: number;
+  brightnessPct: number;
+  contrastPct: number;
+  saturationPct: number;
+  blurPx: number;
+  vignettePct: number;
+}
+
+export function resolveFaceBackdrop(cover: BookCoverConfig, face: CoverFaceId): ResolvedFaceBackdrop {
+  const scope = cover.bgApplyScope ?? 'all';
+  const inheritAll = scope === 'all';
+  let baseColor = cover.backgroundColor;
+  let bgMode = cover.bgMode ?? 'solid';
+  let gradientEnd = cover.bgGradientEnd || cover.accentColor || '#1e2432';
+  let imageDataUrl = cover.backgroundImageDataUrl || '';
+
+  if (face === 'back' || face === 'front-flap' || face === 'back-flap') {
+    baseColor = cover.backBackgroundColor || cover.backgroundColor;
+    bgMode = cover.backBgMode ?? (inheritAll || scope === 'back' ? cover.bgMode ?? 'solid' : 'solid');
+    gradientEnd = cover.backBgGradientEnd || (inheritAll || scope === 'back' ? cover.bgGradientEnd || cover.accentColor || '#1e2432' : baseColor);
+    imageDataUrl =
+      cover.backBackgroundImageDataUrl ||
+      (inheritAll || scope === 'back' ? cover.backgroundImageDataUrl || '' : '');
+  } else if (face === 'spine') {
+    baseColor = cover.spineBackgroundColor || cover.backgroundColor;
+    bgMode = cover.spineBgMode ?? (inheritAll || scope === 'spine' ? cover.bgMode ?? 'solid' : 'solid');
+    gradientEnd = cover.spineBgGradientEnd || (inheritAll || scope === 'spine' ? cover.bgGradientEnd || cover.accentColor || '#1e2432' : baseColor);
+    imageDataUrl =
+      cover.spineBackgroundImageDataUrl ||
+      (inheritAll || scope === 'spine' ? cover.backgroundImageDataUrl || '' : '');
   }
-  if (mode === 'radial-gradient') {
-    return `radial-gradient(circle at 50% 35%, ${end}, ${baseColor})`;
+
+  return {
+    baseColor,
+    bgMode,
+    gradientEnd,
+    gradientAngle: cover.bgGradientAngle ?? 155,
+    imageDataUrl,
+    overlayOpacity: Math.max(0, Math.min(0.9, cover.imageOverlayOpacity ?? 0.45)),
+    brightnessPct: cover.bgBrightnessPct ?? 100,
+    contrastPct: cover.bgContrastPct ?? 100,
+    saturationPct: cover.bgSaturationPct ?? 100,
+    blurPx: cover.bgBlurPx ?? 0,
+    vignettePct: cover.bgVignettePct ?? 0,
+  };
+}
+
+export function computeCoverBackgroundCss(cover: BookCoverConfig, baseColor: string, face: CoverFaceId = 'front'): string {
+  const bd = resolveFaceBackdrop(cover, face);
+  const col = baseColor || bd.baseColor;
+  if (bd.bgMode === 'linear-gradient') {
+    return `linear-gradient(${bd.gradientAngle}deg, ${col}, ${bd.gradientEnd})`;
   }
-  return baseColor;
+  if (bd.bgMode === 'radial-gradient') {
+    return `radial-gradient(circle at 50% 35%, ${bd.gradientEnd}, ${col})`;
+  }
+  return col;
+}
+
+export function defaultCoverBarcode(project?: BookProject): CoverBarcodeConfig {
+  return {
+    visible: true,
+    face: 'back',
+    kind: 'isbn-13',
+    codeText: project?.publishing?.isbn?.trim() || '978-0-000-00000-0',
+    priceAddon: '51999',
+    qrUrl: 'https://quillvibe.jhonrey.com',
+    labelText: '',
+    showText: true,
+    fontSize: 9,
+    xPct: 74,
+    yPct: 87,
+    widthPct: 34,
+    heightPct: 12,
+    rotationDeg: 0,
+    opacity: 1,
+    barColor: '#111111',
+    bgColor: '#ffffff',
+    transparentBg: false,
+    borderColor: '#d4d4d8',
+    borderWidth: 0,
+    cornerRadius: 3,
+    paddingPx: 6,
+    locked: false,
+    zIndex: 15,
+  };
+}
+
+export function defaultFaceElements(): NonNullable<BookCoverConfig['faceElements']> {
+  return {
+    'back-headline': { xPct: 50, yPct: 15, widthPct: 80, fontSize: 18, align: 'left', visible: true, fontWeight: '600', zIndex: 10 },
+    'back-blurb': { xPct: 50, yPct: 40, widthPct: 80, fontSize: 13, align: 'left', visible: true, lineHeight: 1.55, zIndex: 11 },
+    'author-bio': { xPct: 50, yPct: 68, widthPct: 80, fontSize: 11.5, align: 'left', visible: true, lineHeight: 1.5, zIndex: 12 },
+    'spine-title': { xPct: 50, yPct: 50, widthPct: 82, fontSize: 12, align: 'center', visible: true, fontWeight: '600', zIndex: 10 },
+    'front-flap': { xPct: 50, yPct: 45, widthPct: 80, fontSize: 11.5, align: 'left', visible: true, lineHeight: 1.55, zIndex: 10 },
+    'back-flap': { xPct: 50, yPct: 45, widthPct: 80, fontSize: 11.5, align: 'left', visible: true, lineHeight: 1.55, zIndex: 10 },
+  };
+}
+
+export function buildScannerCodeSvgMarkup(cfg: CoverBarcodeConfig): string {
+  const pad = Math.max(0, Math.min(18, cfg.paddingPx ?? 6));
+  const bg = cfg.transparentBg ? 'none' : escapeXml(cfg.bgColor || '#ffffff');
+  const ink = escapeXml(cfg.barColor || '#111111');
+  const borderCol = escapeXml(cfg.borderColor || '#d4d4d8');
+  const borderW = Math.max(0, Math.min(6, cfg.borderWidth ?? 0));
+  const rx = Math.max(0, Math.min(20, cfg.cornerRadius ?? 3));
+  const label = (cfg.labelText || '').trim();
+  const code = (cfg.codeText || '978-0-000-00000-0').trim();
+  const price = (cfg.priceAddon || '51999').replace(/[^0-9]/g, '').slice(0, 5) || '51999';
+  const textSz = Math.max(7, Math.min(16, cfg.fontSize ?? 9));
+
+  if (cfg.kind === 'qr-code') {
+    const size = 140;
+    const grid = 21;
+    const inner = size - pad * 2;
+    const textSpace = cfg.showText || label ? textSz + 6 : 0;
+    const modArea = Math.max(40, inner - textSpace);
+    const cell = modArea / grid;
+    const ox = (size - modArea) / 2;
+    const oy = pad;
+    const payload = (cfg.qrUrl || code || 'quillvibe').trim();
+    let hash = 2166136261;
+    for (let i = 0; i < payload.length; i++) {
+      hash = Math.imul(hash ^ payload.charCodeAt(i), 16777619) >>> 0;
+    }
+    const isFinder = (r: number, c: number) =>
+      (r < 7 && c < 7) || (r < 7 && c >= grid - 7) || (r >= grid - 7 && c < 7);
+    const cells: string[] = [];
+    const drawFinder = (fr: number, fc: number) => {
+      cells.push(
+        `<rect x="${(ox + fc * cell).toFixed(2)}" y="${(oy + fr * cell).toFixed(2)}" width="${(7 * cell).toFixed(2)}" height="${(7 * cell).toFixed(2)}" fill="${ink}" />`,
+        `<rect x="${(ox + (fc + 1) * cell).toFixed(2)}" y="${(oy + (fr + 1) * cell).toFixed(2)}" width="${(5 * cell).toFixed(2)}" height="${(5 * cell).toFixed(2)}" fill="${cfg.transparentBg ? '#ffffff' : bg}" />`,
+        `<rect x="${(ox + (fc + 2) * cell).toFixed(2)}" y="${(oy + (fr + 2) * cell).toFixed(2)}" width="${(3 * cell).toFixed(2)}" height="${(3 * cell).toFixed(2)}" fill="${ink}" />`,
+      );
+    };
+    drawFinder(0, 0);
+    drawFinder(0, grid - 7);
+    drawFinder(grid - 7, 0);
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        if (isFinder(r, c)) continue;
+        if ((r === 7 && c < 8) || (c === 7 && r < 8) || (r === 7 && c >= grid - 8) || (c === grid - 8 && r < 8) || (r === grid - 8 && c < 8) || (c === 7 && r >= grid - 8)) {
+          continue;
+        }
+        const bitHash = Math.imul(hash ^ (r * 31 + c * 17 + 7), 2654435761) >>> 0;
+        const timing = (r === 6 || c === 6) && (r + c) % 2 === 0;
+        if (timing || (bitHash & 3) === 0 || (bitHash & 7) === 5) {
+          cells.push(`<rect x="${(ox + c * cell).toFixed(2)}" y="${(oy + r * cell).toFixed(2)}" width="${cell.toFixed(2)}" height="${cell.toFixed(2)}" fill="${ink}" />`);
+        }
+      }
+    }
+    const caption = label || (cfg.showText ? payload.slice(0, 26) : '');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
+      <rect x="${borderW / 2}" y="${borderW / 2}" width="${size - borderW}" height="${size - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} />
+      ${cells.join('')}
+      ${caption ? `<text x="${size / 2}" y="${size - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}">${escapeXml(caption)}</text>` : ''}
+    </svg>`;
+  }
+
+  // Linear barcodes: isbn-13, isbn-13-price, code-128
+  const w = cfg.kind === 'isbn-13-price' ? 248 : 200;
+  const h = 92;
+  const topLabelH = label ? textSz + 4 : 0;
+  const botTextH = cfg.showText ? textSz + 5 : 0;
+  const barY = pad + topLabelH + 2;
+  const barH = Math.max(24, h - pad * 2 - topLabelH - botTextH - 4);
+  const digits = code.replace(/[^0-9A-Za-z]/g, '') || '9780000000000';
+  const mainW = cfg.kind === 'isbn-13-price' ? w - pad * 2 - 58 : w - pad * 2;
+  const bars: string[] = [];
+
+  if (cfg.kind === 'code-128') {
+    let seed = 0x811c9dc5;
+    for (let i = 0; i < digits.length; i++) {
+      seed = Math.imul(seed ^ digits.charCodeAt(i), 16777619) >>> 0;
+    }
+    const modules = 72;
+    const mw = mainW / modules;
+    for (let m = 0; m < modules; m++) {
+      const bit = m < 3 || m >= modules - 3 ? m % 2 === 0 : ((Math.imul(seed ^ (m * 73), 1103515245) >>> 16) & 1) === 1;
+      if (bit) {
+        bars.push(`<rect x="${(pad + m * mw).toFixed(2)}" y="${barY}" width="${Math.max(1, mw * 0.92).toFixed(2)}" height="${barH}" fill="${ink}" />`);
+      }
+    }
+  } else {
+    const cleanNum = code.replace(/[^0-9]/g, '').padEnd(13, '0').slice(0, 13);
+    const patternBits: number[] = [1, 0, 1];
+    const table = [
+      [0, 0, 0, 1, 1, 0, 1],
+      [0, 0, 1, 1, 0, 0, 1],
+      [0, 0, 1, 0, 0, 1, 1],
+      [0, 1, 1, 1, 1, 0, 1],
+      [0, 1, 0, 0, 0, 1, 1],
+      [0, 1, 1, 0, 0, 0, 1],
+      [0, 1, 0, 1, 1, 1, 1],
+      [0, 1, 1, 1, 0, 1, 1],
+      [0, 1, 1, 0, 1, 1, 1],
+      [0, 0, 0, 1, 0, 1, 1],
+    ];
+    for (let i = 1; i <= 6; i++) {
+      patternBits.push(...table[Number(cleanNum[i]) % 10]);
+    }
+    patternBits.push(0, 1, 0, 1, 0);
+    for (let i = 7; i <= 12; i++) {
+      patternBits.push(...table[Number(cleanNum[i]) % 10].map((b) => (b === 1 ? 0 : 1)));
+    }
+    patternBits.push(1, 0, 1);
+    const mw = mainW / patternBits.length;
+    patternBits.forEach((b, idx) => {
+      if (b !== 1) return;
+      const isGuard = idx < 3 || (idx >= 45 && idx < 50) || idx >= patternBits.length - 3;
+      bars.push(
+        `<rect x="${(pad + idx * mw).toFixed(2)}" y="${barY}" width="${(mw * 1.02).toFixed(2)}" height="${isGuard ? barH + 4 : barH}" fill="${ink}" />`,
+      );
+    });
+    if (cfg.kind === 'isbn-13-price') {
+      const addonX = pad + mainW + 8;
+      const addonW = 50;
+      const addonBits: number[] = [1, 0, 1, 1];
+      for (let i = 0; i < 5; i++) {
+        if (i > 0) addonBits.push(0, 1);
+        addonBits.push(...table[Number(price[i] || '0') % 10]);
+      }
+      const amw = addonW / addonBits.length;
+      const addonBarH = Math.max(16, barH - textSz - 2);
+      addonBits.forEach((b, idx) => {
+        if (b !== 1) return;
+        bars.push(`<rect x="${(addonX + idx * amw).toFixed(2)}" y="${barY + textSz + 2}" width="${(amw * 1.02).toFixed(2)}" height="${addonBarH}" fill="${ink}" />`);
+      });
+      bars.push(`<text x="${addonX + addonW / 2}" y="${barY + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${Math.max(7, textSz - 1)}">${escapeXml(price)}</text>`);
+    }
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
+    <rect x="${borderW / 2}" y="${borderW / 2}" width="${w - borderW}" height="${h - borderW}" rx="${rx}" fill="${bg}" ${borderW > 0 ? `stroke="${borderCol}" stroke-width="${borderW}"` : ''} />
+    ${label ? `<text x="${w / 2}" y="${pad + textSz - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}" font-weight="600">${escapeXml(label)}</text>` : ''}
+    ${bars.join('')}
+    ${cfg.showText ? `<text x="${pad + mainW / 2}" y="${h - pad - 1}" text-anchor="middle" fill="${ink}" font-family="ui-monospace, monospace" font-size="${textSz}">${escapeXml(code)}</text>` : ''}
+  </svg>`;
+}
+
+export function buildTemplateDecorations(
+  templateId: CoverTemplateId,
+  accent: string,
+  textCol: string,
+): { shapeLayers: CoverShapeLayer[]; graphicLayers: CoverGraphicLayer[] } {
+  const shapeLayers: CoverShapeLayer[] = [];
+  const graphicLayers: CoverGraphicLayer[] = [];
+  const addOrnament = (face: CoverFaceId, name: string, svg: string, xPct: number, yPct: number, widthPct: number, zIndex = 4) => {
+    graphicLayers.push({
+      id: newId('tplg'),
+      face,
+      name,
+      dataUrl: encodeSvgStringToDataUrl(svg),
+      xPct,
+      yPct,
+      widthPct,
+      rotationDeg: 0,
+      opacity: 0.9,
+      kind: 'svg',
+      visible: true,
+      locked: false,
+      zIndex,
+      templateSeeded: true,
+    });
+  };
+  const addShape = (face: CoverFaceId, shape: CoverShapeKind, name: string, patch: Partial<CoverShapeLayer>) => {
+    shapeLayers.push({
+      ...createShapeLayer(face, shape, accent),
+      id: newId('tpls'),
+      name,
+      templateSeeded: true,
+      zIndex: patch.zIndex ?? 2,
+      ...patch,
+    });
+  };
+
+  if (templateId === 'blank' || templateId === 'full-bleed') {
+    return { shapeLayers, graphicLayers };
+  }
+  if (templateId === 'obsidian-foil' || templateId === 'ivory-classic') {
+    addShape('front', 'double-frame', 'Cover Frame', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.88, zIndex: 2 });
+    addOrnament('front', 'Rule Divider', BUILT_IN_COVER_ORNAMENTS[0].svgMarkup.replace(/#c7a97b/gi, accent), 50, 52, 46, 4);
+    addShape('back', 'frame', 'Back Foil Frame', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.55, zIndex: 2 });
+  } else if (templateId === 'art-deco-arch') {
+    addShape('front', 'arch', 'Deco Cathedral Arch', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.5, opacity: 0.92, zIndex: 2 });
+    addOrnament('front', 'Sunburst Crest', BUILT_IN_COVER_ORNAMENTS[7].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 21, 34, 4);
+    addOrnament('front', 'Classic Divider', BUILT_IN_COVER_ORNAMENTS[0].svgMarkup.replace(/#c7a97b/gi, accent), 50, 56, 48, 4);
+    addShape('back', 'arch', 'Back Deco Arch', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.5, zIndex: 2 });
+  } else if (templateId === 'celestial-astrolabe') {
+    addShape('front', 'double-frame', 'Starlit Border', { xPct: 50, yPct: 50, widthPct: 88, heightPct: 90, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.5, opacity: 0.68, zIndex: 2 });
+    addOrnament('front', 'Celestial Astrolabe', BUILT_IN_COVER_ORNAMENTS[4].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 58, 38, 3);
+    addOrnament('front', 'Lunar Cycle', BUILT_IN_COVER_ORNAMENTS[13].svgMarkup.replace(/#c7a97b/gi, accent), 50, 19, 44, 4);
+  } else if (templateId === 'botanical-emblem') {
+    addShape('front', 'frame', 'Botanical Border', { xPct: 50, yPct: 50, widthPct: 86, heightPct: 88, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.72, zIndex: 2 });
+    addOrnament('front', 'Botanical Wreath', BUILT_IN_COVER_ORNAMENTS[5].svgMarkup.replace(/#c7a97b/gi, accent), 50, 59, 34, 4);
+  } else if (templateId === 'noir-thriller') {
+    addShape('front', 'triangle', 'Noir Shard', { xPct: 78, yPct: 68, widthPct: 64, heightPct: 64, fillColor: accent, strokeWidth: 0, opacity: 0.24, rotationDeg: 18, zIndex: 2 });
+    addShape('front', 'line', 'Crimson Accent Bar', { xPct: 50, yPct: 52, widthPct: 68, heightPct: 2, fillColor: accent, strokeColor: accent, strokeWidth: 3, opacity: 0.95, zIndex: 3 });
+  } else if (templateId === 'swiss-grid') {
+    addShape('front', 'rect', 'Swiss Block', { xPct: 50, yPct: 22, widthPct: 86, heightPct: 6, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 2 });
+    addShape('front', 'line', 'Grid Divider', { xPct: 50, yPct: 70, widthPct: 86, heightPct: 1.5, fillColor: textCol, strokeColor: textCol, strokeWidth: 2, opacity: 0.65, zIndex: 2 });
+  } else if (templateId === 'imperial-crest') {
+    addShape('front', 'plaque', 'Royal Plaque', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2.2, opacity: 0.88, zIndex: 2 });
+    addOrnament('front', 'Sovereign Crown', BUILT_IN_COVER_ORNAMENTS[11].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 20, 26, 4);
+    addOrnament('front', 'Shield Crest', BUILT_IN_COVER_ORNAMENTS[6].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 61, 24, 4);
+  } else if (templateId === 'sci-fi-monolith') {
+    addShape('front', 'octagon', 'Orbital Halo', { xPct: 50, yPct: 56, widthPct: 48, heightPct: 30, fillColor: 'transparent', strokeColor: accent, strokeWidth: 2, opacity: 0.78, zIndex: 2 });
+    addShape('front', 'diamond', 'Monolith Core', { xPct: 50, yPct: 56, widthPct: 18, heightPct: 16, fillColor: accent, strokeColor: accent, strokeWidth: 1, opacity: 0.28, zIndex: 3 });
+  } else if (templateId === 'vintage-manuscript') {
+    addShape('front', 'double-frame', 'Archival Plate', { xPct: 50, yPct: 50, widthPct: 84, heightPct: 86, fillColor: 'transparent', strokeColor: accent, strokeWidth: 1.8, opacity: 0.82, zIndex: 2 });
+    addOrnament('front', 'Editorial Compass', BUILT_IN_COVER_ORNAMENTS[1].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 50, 60, 24, 4);
+    addOrnament('front', 'Wax Seal', BUILT_IN_COVER_ORNAMENTS[9].svgMarkup.replace(/#c7a97b/gi, accent).replace(/#e8e2d5/gi, textCol), 82, 84, 15, 4);
+  } else if (templateId === 'editorial-band') {
+    addShape('front', 'rect', 'Editorial Band', { xPct: 50, yPct: 61, widthPct: 100, heightPct: 2.2, fillColor: accent, strokeWidth: 0, opacity: 0.9, zIndex: 2 });
+  } else if (templateId === 'minimal-spine') {
+    addShape('front', 'rect', 'Side Spine Bar', { xPct: 10, yPct: 50, widthPct: 2.2, heightPct: 86, fillColor: accent, strokeWidth: 0, opacity: 0.92, zIndex: 2 });
+  }
+
+  return { shapeLayers, graphicLayers };
+}
+
+export function applyTemplateToCover(
+  cover: BookCoverConfig,
+  templateId: CoverTemplateId,
+  project?: BookProject,
+): BookCoverConfig {
+  const preset = COVER_TEMPLATES.find((t) => t.id === templateId) ?? COVER_TEMPLATES[0];
+  const deco = buildTemplateDecorations(templateId, preset.accentColor, preset.textColor);
+  const keptShapes = (cover.shapeLayers ?? []).filter((s) => !s.templateSeeded);
+  const keptGraphics = (cover.graphicLayers ?? []).filter((g) => !g.templateSeeded);
+  return ensureCoverDefaults(
+    {
+      ...cover,
+      template: templateId,
+      backgroundColor: preset.backgroundColor,
+      backBackgroundColor: preset.backgroundColor,
+      spineBackgroundColor: preset.backgroundColor,
+      bgMode: preset.bgMode ?? 'solid',
+      bgGradientEnd: preset.gradientEndColor ?? preset.accentColor,
+      bgGradientAngle: preset.bgGradientAngle ?? 155,
+      accentColor: preset.accentColor,
+      textColor: preset.textColor,
+      shapeLayers: [...deco.shapeLayers, ...keptShapes],
+      graphicLayers: [...deco.graphicLayers, ...keptGraphics],
+    },
+    project,
+  );
+}
+
+export function resetCoverToBlank(cover: BookCoverConfig, project?: BookProject): BookCoverConfig {
+  return ensureCoverDefaults(
+    {
+      ...cover,
+      template: 'blank',
+      backgroundColor: '#101218',
+      backBackgroundColor: '#101218',
+      spineBackgroundColor: '#101218',
+      bgMode: 'solid',
+      bgGradientEnd: '#1e2432',
+      backBgMode: undefined,
+      spineBgMode: undefined,
+      backgroundImageDataUrl: '',
+      backBackgroundImageDataUrl: '',
+      spineBackgroundImageDataUrl: '',
+      accentColor: '#c7a97b',
+      textColor: '#f2ede2',
+      shapeLayers: [],
+      graphicLayers: [],
+      textLayers: [],
+      pathLayers: [],
+    },
+    project,
+  );
+}
+
+export function ensureCoverDefaults(raw: BookCoverConfig, project?: BookProject): BookCoverConfig {
+  const defaults = defaultBookCover(project);
+  const defBarcode = defaultCoverBarcode(project);
+  const defFaces = defaultFaceElements();
+  const rawBarcode = raw.barcode;
+  const barcode: CoverBarcodeConfig = {
+    ...defBarcode,
+    ...(rawBarcode ?? {}),
+    visible: rawBarcode ? rawBarcode.visible : raw.showBarcodeBox !== false,
+  };
+  const faceElements: NonNullable<BookCoverConfig['faceElements']> = { ...defFaces };
+  for (const k of Object.keys(defFaces) as CoverFaceBlockKey[]) {
+    if (raw.faceElements?.[k]) {
+      faceElements[k] = { ...defFaces[k]!, ...raw.faceElements[k]! };
+    }
+  }
+  const elements = {
+    edition: { ...defaults.elements.edition, ...(raw.elements?.edition ?? {}) },
+    title: { ...defaults.elements.title, ...(raw.elements?.title ?? {}) },
+    subtitle: { ...defaults.elements.subtitle, ...(raw.elements?.subtitle ?? {}) },
+    author: { ...defaults.elements.author, ...(raw.elements?.author ?? {}) },
+    signature: { ...defaults.elements.signature, ...(raw.elements?.signature ?? {}) },
+  };
+  return {
+    ...defaults,
+    ...raw,
+    bgApplyScope: raw.bgApplyScope ?? 'all',
+    bgSaturationPct: raw.bgSaturationPct ?? 100,
+    bgVignettePct: raw.bgVignettePct ?? 0,
+    showBarcodeBox: barcode.visible,
+    barcode,
+    faceElements,
+    uploadedAssets: Array.isArray(raw.uploadedAssets) ? raw.uploadedAssets : [],
+    elements,
+  };
 }
 
 export function defaultBookCover(project?: BookProject): BookCoverConfig {
@@ -447,11 +1030,15 @@ export function defaultBookCover(project?: BookProject): BookCoverConfig {
   return {
     template: 'obsidian-foil',
     backgroundColor: '#0d0f14',
+    bgApplyScope: 'all',
+    bgImageSpanWrap: false,
     bgMode: 'solid',
     bgGradientEnd: '#1b2230',
     bgGradientAngle: 155,
     bgBrightnessPct: 100,
     bgContrastPct: 100,
+    bgSaturationPct: 100,
+    bgVignettePct: 0,
     bgBlurPx: 0,
     backBackgroundColor: '#0d0f14',
     spineBackgroundColor: '#0d0f14',
@@ -466,8 +1053,11 @@ export function defaultBookCover(project?: BookProject): BookCoverConfig {
     authorBio: `${authorName} writes long-form fiction and literary works.`,
     spineTitle: '',
     showBarcodeBox: true,
+    barcode: defaultCoverBarcode(project),
     frontFlapText: 'A crisp jacket summary for print cloth and hardcover editions.',
     backFlapText: `${authorName} notes, colophon, and imprint credit.`,
+    faceElements: defaultFaceElements(),
+    uploadedAssets: [],
     snapToGrid: true,
     showGrid: false,
     gridSizePx: 4,
@@ -480,11 +1070,11 @@ export function defaultBookCover(project?: BookProject): BookCoverConfig {
     comments: [],
     editionLabel: 'First Edition',
     elements: {
-      edition: { xPct: 50, yPct: 12, fontSize: 12, align: 'center', visible: true },
-      title: { xPct: 50, yPct: 30, fontSize: 38, align: 'center', visible: true },
-      subtitle: { xPct: 50, yPct: 44, fontSize: 16, align: 'center', visible: true },
-      author: { xPct: 50, yPct: 79, fontSize: 18, align: 'center', visible: true },
-      signature: { xPct: 50, yPct: 87, fontSize: 20, align: 'center', visible: true },
+      edition: { xPct: 50, yPct: 12, widthPct: 76, fontSize: 12, align: 'center', visible: true, zIndex: 10 },
+      title: { xPct: 50, yPct: 30, widthPct: 82, fontSize: 38, align: 'center', visible: true, zIndex: 11 },
+      subtitle: { xPct: 50, yPct: 44, widthPct: 78, fontSize: 16, align: 'center', visible: true, zIndex: 12 },
+      author: { xPct: 50, yPct: 79, widthPct: 76, fontSize: 18, align: 'center', visible: true, zIndex: 13 },
+      signature: { xPct: 50, yPct: 87, widthPct: 42, fontSize: 20, align: 'center', visible: true, zIndex: 14 },
     },
   };
 }
@@ -654,6 +1244,105 @@ async function drawGraphicLayersOnRect(
   }
 }
 
+function traceShapePath(ctx: CanvasRenderingContext2D, s: CoverShapeLayer, w: number, h: number): void {
+  const hw = w / 2;
+  const hh = h / 2;
+  ctx.beginPath();
+  if (s.shape === 'circle') {
+    ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2);
+  } else if (s.shape === 'line') {
+    ctx.moveTo(-hw, 0);
+    ctx.lineTo(hw, 0);
+  } else if (s.shape === 'triangle') {
+    ctx.moveTo(0, -hh);
+    ctx.lineTo(hw, hh);
+    ctx.lineTo(-hw, hh);
+    ctx.closePath();
+  } else if (s.shape === 'diamond') {
+    ctx.moveTo(0, -hh);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(0, hh);
+    ctx.lineTo(-hw, 0);
+    ctx.closePath();
+  } else if (s.shape === 'octagon') {
+    const cxOff = hw * 0.42;
+    const cyOff = hh * 0.42;
+    ctx.moveTo(-cxOff, -hh);
+    ctx.lineTo(cxOff, -hh);
+    ctx.lineTo(hw, -cyOff);
+    ctx.lineTo(hw, cyOff);
+    ctx.lineTo(cxOff, hh);
+    ctx.lineTo(-cxOff, hh);
+    ctx.lineTo(-hw, cyOff);
+    ctx.lineTo(-hw, -cyOff);
+    ctx.closePath();
+  } else if (s.shape === 'arch') {
+    const r = hw;
+    const bodyTop = Math.min(hh * 0.4, -hh + Math.min(hw, hh * 0.85));
+    ctx.moveTo(-hw, hh);
+    ctx.lineTo(-hw, bodyTop);
+    ctx.ellipse(0, bodyTop, r, Math.max(8, bodyTop + hh), 0, Math.PI, 0, false);
+    ctx.lineTo(hw, hh);
+    ctx.closePath();
+  } else if (s.shape === 'plaque') {
+    const notch = Math.min(hw * 0.25, hh * 0.25, 18);
+    ctx.moveTo(-hw + notch, -hh);
+    ctx.lineTo(hw - notch, -hh);
+    ctx.lineTo(hw, -hh + notch);
+    ctx.lineTo(hw, hh - notch);
+    ctx.lineTo(hw - notch, hh);
+    ctx.lineTo(-hw + notch, hh);
+    ctx.lineTo(-hw, hh - notch);
+    ctx.lineTo(-hw, -hh + notch);
+    ctx.closePath();
+  } else if (s.shape === 'ribbon') {
+    const notch = Math.min(hw * 0.16, 18);
+    ctx.moveTo(-hw, -hh);
+    ctx.lineTo(hw, -hh);
+    ctx.lineTo(hw - notch, 0);
+    ctx.lineTo(hw, hh);
+    ctx.lineTo(-hw, hh);
+    ctx.lineTo(-hw + notch, 0);
+    ctx.closePath();
+  } else if (s.shape === 'arrow') {
+    const shaftH = hh * 0.42;
+    const headStart = hw * 0.28;
+    ctx.moveTo(-hw, -shaftH);
+    ctx.lineTo(headStart, -shaftH);
+    ctx.lineTo(headStart, -hh);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(headStart, hh);
+    ctx.lineTo(headStart, shaftH);
+    ctx.lineTo(-hw, shaftH);
+    ctx.closePath();
+  } else if (s.shape === 'star') {
+    const spikes = 5;
+    for (let i = 0; i < spikes * 2; i++) {
+      const ang = (i * Math.PI) / spikes - Math.PI / 2;
+      const radX = i % 2 === 0 ? hw : hw * 0.42;
+      const radY = i % 2 === 0 ? hh : hh * 0.42;
+      const px = Math.cos(ang) * radX;
+      const py = Math.sin(ang) * radY;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else if (s.shape === 'polygon') {
+    const sides = 6;
+    for (let i = 0; i < sides; i++) {
+      const ang = (i * Math.PI * 2) / sides - Math.PI / 2;
+      const px = Math.cos(ang) * hw;
+      const py = Math.sin(ang) * hh;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else {
+    const r = Math.min(s.cornerRadius || 0, hw, hh);
+    ctx.roundRect(-hw, -hh, w, h, r);
+  }
+}
+
 function drawShapeLayersOnRect(
   ctx: CanvasRenderingContext2D,
   shapes: CoverShapeLayer[],
@@ -669,66 +1358,29 @@ function drawShapeLayersOnRect(
     const h = s.shape === 'line' ? Math.max(2, s.strokeWidth || 2) : (s.heightPct / 100) * boxH;
     const cx = ox + (s.xPct / 100) * boxW;
     const cy = oy + (s.yPct / 100) * boxH;
+    const hw = w / 2;
+    const hh = h / 2;
     ctx.save();
     ctx.globalAlpha = Math.max(0.02, Math.min(1, s.opacity));
     ctx.globalCompositeOperation = canvasBlendOp(s.blendMode);
     ctx.translate(cx, cy);
     ctx.rotate((s.rotationDeg * Math.PI) / 180);
-
-    const hw = w / 2;
-    const hh = h / 2;
-    ctx.beginPath();
-    if (s.shape === 'circle') {
-      ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2);
-    } else if (s.shape === 'line') {
-      ctx.moveTo(-hw, 0);
-      ctx.lineTo(hw, 0);
-    } else if (s.shape === 'triangle') {
-      ctx.moveTo(0, -hh);
-      ctx.lineTo(hw, hh);
-      ctx.lineTo(-hw, hh);
-      ctx.closePath();
-    } else if (s.shape === 'arrow') {
-      const shaftH = hh * 0.42;
-      const headStart = hw * 0.28;
-      ctx.moveTo(-hw, -shaftH);
-      ctx.lineTo(headStart, -shaftH);
-      ctx.lineTo(headStart, -hh);
-      ctx.lineTo(hw, 0);
-      ctx.lineTo(headStart, hh);
-      ctx.lineTo(headStart, shaftH);
-      ctx.lineTo(-hw, shaftH);
-      ctx.closePath();
-    } else if (s.shape === 'star') {
-      const spikes = 5;
-      for (let i = 0; i < spikes * 2; i++) {
-        const ang = (i * Math.PI) / spikes - Math.PI / 2;
-        const radX = i % 2 === 0 ? hw : hw * 0.42;
-        const radY = i % 2 === 0 ? hh : hh * 0.42;
-        const px = Math.cos(ang) * radX;
-        const py = Math.sin(ang) * radY;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-    } else if (s.shape === 'polygon') {
-      const sides = 6;
-      for (let i = 0; i < sides; i++) {
-        const ang = (i * Math.PI * 2) / sides - Math.PI / 2;
-        const px = Math.cos(ang) * hw;
-        const py = Math.sin(ang) * hh;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-    } else {
-      const r = Math.min(s.cornerRadius || 0, hw, hh);
-      ctx.roundRect(-hw, -hh, w, h, r);
+    if (s.flipX || s.flipY) {
+      ctx.scale(s.flipX ? -1 : 1, s.flipY ? -1 : 1);
     }
+    if (s.shadowBlur && s.shadowBlur > 0) {
+      ctx.shadowColor = s.shadowColor || 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = s.shadowBlur;
+    }
+
+    traceShapePath(ctx, s, w, h);
 
     if (s.shape !== 'line' && s.fillColor && s.fillColor !== 'transparent') {
       if (s.gradientEndColor) {
-        const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+        const ang = ((s.gradientAngle ?? 135) * Math.PI) / 180;
+        const gx = Math.cos(ang) * hw;
+        const gy = Math.sin(ang) * hh;
+        const grad = ctx.createLinearGradient(-gx, -gy, gx, gy);
         grad.addColorStop(0, s.fillColor);
         grad.addColorStop(1, s.gradientEndColor);
         ctx.fillStyle = grad;
@@ -740,7 +1392,16 @@ function drawShapeLayersOnRect(
     if (s.strokeWidth > 0 && s.strokeColor) {
       ctx.strokeStyle = s.strokeColor;
       ctx.lineWidth = s.strokeWidth * (boxW / 400);
+      if (s.strokeDash === 'dashed') ctx.setLineDash([8, 6]);
+      else if (s.strokeDash === 'dotted') ctx.setLineDash([2, 4]);
       ctx.stroke();
+      if (s.shape === 'double-frame' && w > 24 && h > 24) {
+        ctx.beginPath();
+        const inset = Math.max(8, Math.min(w, h) * 0.04);
+        ctx.roundRect(-hw + inset, -hh + inset, w - inset * 2, h - inset * 2, Math.max(0, (s.cornerRadius || 0) - 4));
+        ctx.lineWidth = Math.max(1, (s.strokeWidth * 0.6) * (boxW / 400));
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -822,6 +1483,84 @@ function drawCustomTextLayersOnRect(
   }
 }
 
+async function paintFaceBackdropOnContext(
+  ctx: CanvasRenderingContext2D,
+  cover: BookCoverConfig,
+  face: CoverFaceId,
+  ox: number,
+  oy: number,
+  widthPx: number,
+  heightPx: number,
+  transparentBackground = false,
+): Promise<void> {
+  const bd = resolveFaceBackdrop(cover, face);
+  if (!transparentBackground) {
+    if (bd.bgMode === 'linear-gradient') {
+      const rad = (bd.gradientAngle * Math.PI) / 180;
+      const dx = Math.cos(rad) * (widthPx / 2);
+      const dy = Math.sin(rad) * (heightPx / 2);
+      const grad = ctx.createLinearGradient(
+        ox + widthPx / 2 - dx,
+        oy + heightPx / 2 - dy,
+        ox + widthPx / 2 + dx,
+        oy + heightPx / 2 + dy,
+      );
+      grad.addColorStop(0, bd.baseColor);
+      grad.addColorStop(1, bd.gradientEnd);
+      ctx.fillStyle = grad;
+    } else if (bd.bgMode === 'radial-gradient') {
+      const grad = ctx.createRadialGradient(
+        ox + widthPx * 0.5,
+        oy + heightPx * 0.35,
+        widthPx * 0.05,
+        ox + widthPx * 0.5,
+        oy + heightPx * 0.5,
+        Math.max(widthPx, heightPx) * 0.72,
+      );
+      grad.addColorStop(0, bd.gradientEnd);
+      grad.addColorStop(1, bd.baseColor);
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = bd.baseColor;
+    }
+    ctx.fillRect(ox, oy, widthPx, heightPx);
+  }
+
+  if (bd.imageDataUrl) {
+    const art = await loadImage(bd.imageDataUrl);
+    if (art) {
+      const scale = Math.max(widthPx / art.width, heightPx / art.height);
+      const dw = art.width * scale;
+      const dh = art.height * scale;
+      ctx.save();
+      if ('filter' in ctx && (bd.brightnessPct !== 100 || bd.contrastPct !== 100 || bd.saturationPct !== 100 || bd.blurPx > 0)) {
+        ctx.filter = `brightness(${bd.brightnessPct}%) contrast(${bd.contrastPct}%) saturate(${bd.saturationPct}%) blur(${bd.blurPx}px)`;
+      }
+      ctx.drawImage(art, ox + (widthPx - dw) / 2, oy + (heightPx - dh) / 2, dw, dh);
+      ctx.restore();
+      ctx.fillStyle = bd.baseColor;
+      ctx.globalAlpha = bd.overlayOpacity;
+      ctx.fillRect(ox, oy, widthPx, heightPx);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  if (bd.vignettePct > 0) {
+    const vigGrad = ctx.createRadialGradient(
+      ox + widthPx * 0.5,
+      oy + heightPx * 0.5,
+      Math.min(widthPx, heightPx) * 0.25,
+      ox + widthPx * 0.5,
+      oy + heightPx * 0.5,
+      Math.max(widthPx, heightPx) * 0.78,
+    );
+    vigGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    vigGrad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, bd.vignettePct / 100)})`);
+    ctx.fillStyle = vigGrad;
+    ctx.fillRect(ox, oy, widthPx, heightPx);
+  }
+}
+
 async function paintFrontFaceOnContext(
   ctx: CanvasRenderingContext2D,
   project: BookProject,
@@ -831,7 +1570,7 @@ async function paintFrontFaceOnContext(
   heightPx: number,
   options: { transparentBackground?: boolean } = {},
 ): Promise<void> {
-  const cover = project.cover ?? defaultBookCover(project);
+  const cover = ensureCoverDefaults(project.cover ?? defaultBookCover(project), project);
   const identity = ensureAuthorIdentity(project);
   const penName = identity.penName || project.author || 'Author';
   const fontStack = resolveEffectiveFontCss(
@@ -844,71 +1583,27 @@ async function paintFrontFaceOnContext(
   ctx.rect(ox, oy, widthPx, heightPx);
   ctx.clip();
 
-  if (!options.transparentBackground) {
-    if (cover.bgMode === 'linear-gradient') {
-      const rad = ((cover.bgGradientAngle ?? 155) * Math.PI) / 180;
-      const dx = Math.cos(rad) * (widthPx / 2);
-      const dy = Math.sin(rad) * (heightPx / 2);
-      const grad = ctx.createLinearGradient(
-        ox + widthPx / 2 - dx,
-        oy + heightPx / 2 - dy,
-        ox + widthPx / 2 + dx,
-        oy + heightPx / 2 + dy,
-      );
-      grad.addColorStop(0, cover.backgroundColor);
-      grad.addColorStop(1, cover.bgGradientEnd || cover.accentColor);
-      ctx.fillStyle = grad;
-    } else if (cover.bgMode === 'radial-gradient') {
-      const grad = ctx.createRadialGradient(
-        ox + widthPx * 0.5,
-        oy + heightPx * 0.35,
-        widthPx * 0.05,
-        ox + widthPx * 0.5,
-        oy + heightPx * 0.5,
-        Math.max(widthPx, heightPx) * 0.72,
-      );
-      grad.addColorStop(0, cover.bgGradientEnd || cover.accentColor);
-      grad.addColorStop(1, cover.backgroundColor);
-      ctx.fillStyle = grad;
-    } else {
-      ctx.fillStyle = cover.backgroundColor;
-    }
-    ctx.fillRect(ox, oy, widthPx, heightPx);
-  }
-
-  if (cover.backgroundImageDataUrl) {
-    const art = await loadImage(cover.backgroundImageDataUrl);
-    if (art) {
-      const scale = Math.max(widthPx / art.width, heightPx / art.height);
-      const dw = art.width * scale;
-      const dh = art.height * scale;
-      ctx.save();
-      if ('filter' in ctx) {
-        const b = cover.bgBrightnessPct ?? 100;
-        const c = cover.bgContrastPct ?? 100;
-        const blur = cover.bgBlurPx ?? 0;
-        if (b !== 100 || c !== 100 || blur > 0) {
-          ctx.filter = `brightness(${b}%) contrast(${c}%) blur(${blur}px)`;
-        }
-      }
-      ctx.drawImage(art, ox + (widthPx - dw) / 2, oy + (heightPx - dh) / 2, dw, dh);
-      ctx.restore();
-      ctx.fillStyle = cover.backgroundColor;
-      ctx.globalAlpha = Math.max(0, Math.min(0.9, cover.imageOverlayOpacity));
-      ctx.fillRect(ox, oy, widthPx, heightPx);
-      ctx.globalAlpha = 1;
-    }
-  }
+  await paintFaceBackdropOnContext(
+    ctx,
+    cover,
+    'front',
+    ox,
+    oy,
+    widthPx,
+    heightPx,
+    Boolean(options.transparentBackground),
+  );
 
   const pad = Math.round(widthPx * 0.075);
   ctx.strokeStyle = cover.accentColor;
   ctx.lineWidth = Math.max(2, Math.round(widthPx * 0.003));
-  if (cover.template === 'obsidian-foil' || cover.template === 'ivory-classic') {
+  const hasSeededFrames = (cover.shapeLayers ?? []).some((s) => s.face === 'front' && s.templateSeeded);
+  if (!hasSeededFrames && (cover.template === 'obsidian-foil' || cover.template === 'ivory-classic')) {
     ctx.strokeRect(ox + pad, oy + pad, widthPx - pad * 2, heightPx - pad * 2);
-  } else if (cover.template === 'editorial-band') {
+  } else if (!hasSeededFrames && cover.template === 'editorial-band') {
     ctx.fillStyle = cover.accentColor;
     ctx.fillRect(ox, oy + Math.round(heightPx * 0.62), widthPx, Math.round(heightPx * 0.014));
-  } else if (cover.template === 'minimal-spine') {
+  } else if (!hasSeededFrames && cover.template === 'minimal-spine') {
     ctx.fillStyle = cover.accentColor;
     ctx.fillRect(ox + pad, oy + pad, Math.round(widthPx * 0.012), heightPx - pad * 2);
   }
@@ -1092,10 +1787,29 @@ function svgShapeMarkup(s: CoverShapeLayer, boxW: number, boxH: number): string 
   if (s.shape === 'triangle') {
     return `<polygon transform="${tf}" points="0,${(-hh).toFixed(1)} ${hw.toFixed(1)},${hh.toFixed(1)} ${(-hw).toFixed(1)},${hh.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
   }
+  if (s.shape === 'diamond') {
+    return `<polygon transform="${tf}" points="0,${(-hh).toFixed(1)} ${hw.toFixed(1)},0 0,${hh.toFixed(1)} ${(-hw).toFixed(1)},0" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'octagon') {
+    const cxO = (hw * 0.42).toFixed(1);
+    const cyO = (hh * 0.42).toFixed(1);
+    const pts = `-${cxO},${(-hh).toFixed(1)} ${cxO},${(-hh).toFixed(1)} ${hw.toFixed(1)},-${cyO} ${hw.toFixed(1)},${cyO} ${cxO},${hh.toFixed(1)} -${cxO},${hh.toFixed(1)} ${(-hw).toFixed(1)},${cyO} ${(-hw).toFixed(1)},-${cyO}`;
+    return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
   if (s.shape === 'arrow') {
     const sh = (hh * 0.42).toFixed(1);
     const hs = (hw * 0.28).toFixed(1);
     const pts = `${(-hw).toFixed(1)},-${sh} ${hs},-${sh} ${hs},${(-hh).toFixed(1)} ${hw.toFixed(1)},0 ${hs},${hh.toFixed(1)} ${hs},${sh} ${(-hw).toFixed(1)},${sh}`;
+    return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'ribbon') {
+    const notch = Math.min(hw * 0.16, 18).toFixed(1);
+    const pts = `${(-hw).toFixed(1)},${(-hh).toFixed(1)} ${hw.toFixed(1)},${(-hh).toFixed(1)} ${(hw - Number(notch)).toFixed(1)},0 ${hw.toFixed(1)},${hh.toFixed(1)} ${(-hw).toFixed(1)},${hh.toFixed(1)} ${(-hw + Number(notch)).toFixed(1)},0`;
+    return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
+  }
+  if (s.shape === 'plaque') {
+    const n = Math.min(hw * 0.25, hh * 0.25, 18);
+    const pts = `${(-hw + n).toFixed(1)},${(-hh).toFixed(1)} ${(hw - n).toFixed(1)},${(-hh).toFixed(1)} ${hw.toFixed(1)},${(-hh + n).toFixed(1)} ${hw.toFixed(1)},${(hh - n).toFixed(1)} ${(hw - n).toFixed(1)},${hh.toFixed(1)} ${(-hw + n).toFixed(1)},${hh.toFixed(1)} ${(-hw).toFixed(1)},${(hh - n).toFixed(1)} ${(-hw).toFixed(1)},${(-hh + n).toFixed(1)}`;
     return `<polygon transform="${tf}" points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
   }
   if (s.shape === 'star' || s.shape === 'polygon') {
@@ -1109,7 +1823,7 @@ function svgShapeMarkup(s: CoverShapeLayer, boxW: number, boxH: number): string 
     }
     return `<polygon transform="${tf}" points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
   }
-  const rx = Math.min(s.cornerRadius || 0, hw, hh);
+  const rx = s.shape === 'arch' ? hw.toFixed(1) : Math.min(s.cornerRadius || 0, hw, hh);
   return `<rect transform="${tf}" x="${(-hw).toFixed(1)}" y="${(-hh).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" />`;
 }
 
@@ -1274,7 +1988,7 @@ export async function renderFullWrapToPngDataUrl(
   faceH = 1500,
 ): Promise<string> {
   if (typeof document === 'undefined') return '';
-  const cover = project.cover ?? defaultBookCover(project);
+  const cover = ensureCoverDefaults(project.cover ?? defaultBookCover(project), project);
   const identity = ensureAuthorIdentity(project);
   const penName = identity.penName || project.author || 'Author';
   const spineIn = estimateSpineInches(project);
@@ -1292,95 +2006,178 @@ export async function renderFullWrapToPngDataUrl(
     cover.customFontFamily || project.typography.customFontFamily,
   );
 
-  // Back face
-  ctx.fillStyle = cover.backBackgroundColor || cover.backgroundColor;
-  ctx.fillRect(0, 0, faceW, faceH);
-  drawShapeLayersOnRect(
-    ctx,
-    (cover.shapeLayers ?? []).filter((l) => l.face === 'back'),
-    0,
-    0,
-    faceW,
-    faceH,
-  );
-  await drawGraphicLayersOnRect(
-    ctx,
-    (cover.graphicLayers ?? []).filter((l) => l.face === 'back'),
-    0,
-    0,
-    faceW,
-    faceH,
-  );
-  drawCustomTextLayersOnRect(
-    ctx,
-    (cover.textLayers ?? []).filter((l) => l.face === 'back'),
-    fontStack,
-    0,
-    0,
-    faceW,
-    faceH,
-  );
-  const pad = Math.round(faceW * 0.1);
-  ctx.fillStyle = cover.accentColor;
-  ctx.font = `600 ${Math.round(faceW * 0.042)}px ${fontStack}`;
-  ctx.textAlign = 'left';
-  ctx.fillText(cover.backHeadline || project.title, pad, pad + 36);
-
-  ctx.fillStyle = cover.textColor;
-  ctx.font = `400 ${Math.round(faceW * 0.032)}px ${fontStack}`;
-  let by = pad + 92;
-  for (const line of wrapCanvasLines(ctx, cover.backBlurb, faceW - pad * 2)) {
-    ctx.fillText(line, pad, by);
-    by += Math.round(faceW * 0.046);
-  }
-  if (cover.authorBio) {
-    by += 28;
-    ctx.globalAlpha = 0.78;
-    for (const line of wrapCanvasLines(ctx, cover.authorBio, faceW - pad * 2)) {
-      ctx.fillText(line, pad, by);
-      by += Math.round(faceW * 0.04);
+  // Seamless full-wrap background image spanning across back + spine + front if enabled
+  if (cover.bgImageSpanWrap && cover.backgroundImageDataUrl) {
+    const art = await loadImage(cover.backgroundImageDataUrl);
+    if (art) {
+      const scale = Math.max(totalW / art.width, faceH / art.height);
+      const dw = art.width * scale;
+      const dh = art.height * scale;
+      ctx.save();
+      const b = cover.bgBrightnessPct ?? 100;
+      const c = cover.bgContrastPct ?? 100;
+      const s = cover.bgSaturationPct ?? 100;
+      const bl = cover.bgBlurPx ?? 0;
+      if ('filter' in ctx && (b !== 100 || c !== 100 || s !== 100 || bl > 0)) {
+        ctx.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%) blur(${bl}px)`;
+      }
+      ctx.drawImage(art, (totalW - dw) / 2, (faceH - dh) / 2, dw, dh);
+      ctx.restore();
+      ctx.fillStyle = cover.backgroundColor;
+      ctx.globalAlpha = Math.max(0, Math.min(0.9, cover.imageOverlayOpacity ?? 0.45));
+      ctx.fillRect(0, 0, totalW, faceH);
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
-  }
-  if (cover.showBarcodeBox !== false) {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(faceW - pad - 240, faceH - pad - 140, 240, 140);
-    ctx.fillStyle = '#111111';
-    ctx.font = '18px monospace';
-    ctx.fillText(project.publishing?.isbn || 'QUILLVIBE PRESS', faceW - pad - 224, faceH - pad - 24);
+  } else {
+    // Back face backdrop & Photo FX
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, faceW, faceH);
+    ctx.clip();
+    await paintFaceBackdropOnContext(ctx, cover, 'back', 0, 0, faceW, faceH, false);
+    ctx.restore();
+
+    // Spine face backdrop & Photo FX
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(faceW, 0, spineW, faceH);
+    ctx.clip();
+    await paintFaceBackdropOnContext(ctx, cover, 'spine', faceW, 0, spineW, faceH, false);
+    ctx.restore();
   }
 
-  // Spine face
-  ctx.fillStyle = cover.spineBackgroundColor || cover.backgroundColor;
-  ctx.fillRect(faceW, 0, spineW, faceH);
-  drawShapeLayersOnRect(
-    ctx,
-    (cover.shapeLayers ?? []).filter((l) => l.face === 'spine'),
-    faceW,
-    0,
-    spineW,
-    faceH,
-  );
-  await drawGraphicLayersOnRect(
-    ctx,
-    (cover.graphicLayers ?? []).filter((l) => l.face === 'spine'),
-    faceW,
-    0,
-    spineW,
-    faceH,
-  );
+  // Back face vector/graphic/text layers
   ctx.save();
-  ctx.translate(faceW + spineW / 2, faceH / 2);
-  ctx.rotate(Math.PI / 2);
-  ctx.fillStyle = cover.accentColor;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `600 ${Math.round(spineW * 0.34)}px ${fontStack}`;
-  ctx.fillText(`${cover.spineTitle || project.title}  ·  ${penName}`, 0, 0);
+  ctx.beginPath();
+  ctx.rect(0, 0, faceW, faceH);
+  ctx.clip();
+  drawShapeLayersOnRect(ctx, (cover.shapeLayers ?? []).filter((l) => l.face === 'back'), 0, 0, faceW, faceH);
+  await drawGraphicLayersOnRect(ctx, (cover.graphicLayers ?? []).filter((l) => l.face === 'back'), 0, 0, faceW, faceH);
+  drawPathLayersOnRect(ctx, (cover.pathLayers ?? []).filter((l) => l.face === 'back'), 0, 0, faceW, faceH);
+  drawCustomTextLayersOnRect(ctx, (cover.textLayers ?? []).filter((l) => l.face === 'back'), fontStack, 0, 0, faceW, faceH);
+
+  const scaleFactor = faceW / 400;
+  const bhCfg = cover.faceElements?.['back-headline'];
+  if (bhCfg?.visible !== false) {
+    const headline = cover.backHeadline || project.title;
+    if (headline.trim()) {
+      const sz = Math.round((bhCfg?.fontSize ?? 18) * scaleFactor);
+      const bx = ((bhCfg?.xPct ?? 50) / 100) * faceW;
+      const by = ((bhCfg?.yPct ?? 15) / 100) * faceH;
+      const boxW = ((bhCfg?.widthPct ?? 80) / 100) * faceW;
+      ctx.save();
+      ctx.fillStyle = bhCfg?.color || cover.accentColor;
+      ctx.font = `${bhCfg?.italic ? 'italic ' : ''}${bhCfg?.fontWeight ?? '600'} ${sz}px ${bhCfg?.fontFamily ? resolveEffectiveFontCss('garamond', bhCfg.fontFamily) : fontStack}`;
+      ctx.textAlign = bhCfg?.align ?? 'left';
+      ctx.textBaseline = 'middle';
+      ctx.globalAlpha = bhCfg?.opacity ?? 1;
+      const tx = bhCfg?.align === 'left' ? bx - boxW / 2 : bhCfg?.align === 'right' ? bx + boxW / 2 : bx;
+      let ly = by;
+      for (const line of wrapCanvasLines(ctx, headline, boxW)) {
+        ctx.fillText(line, tx, ly);
+        ly += sz * (bhCfg?.lineHeight ?? 1.25);
+      }
+      ctx.restore();
+    }
+  }
+  const bbCfg = cover.faceElements?.['back-blurb'];
+  if (bbCfg?.visible !== false && cover.backBlurb.trim()) {
+    const sz = Math.round((bbCfg?.fontSize ?? 13) * scaleFactor);
+    const bx = ((bbCfg?.xPct ?? 50) / 100) * faceW;
+    const by = ((bbCfg?.yPct ?? 40) / 100) * faceH;
+    const boxW = ((bbCfg?.widthPct ?? 80) / 100) * faceW;
+    const lines = wrapCanvasLines(ctx, cover.backBlurb, boxW);
+    const step = sz * (bbCfg?.lineHeight ?? 1.55);
+    ctx.save();
+    ctx.fillStyle = bbCfg?.color || cover.textColor;
+    ctx.font = `${bbCfg?.italic ? 'italic ' : ''}${bbCfg?.fontWeight ?? '400'} ${sz}px ${bbCfg?.fontFamily ? resolveEffectiveFontCss('garamond', bbCfg.fontFamily) : fontStack}`;
+    ctx.textAlign = bbCfg?.align ?? 'left';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = bbCfg?.opacity ?? 0.9;
+    const tx = bbCfg?.align === 'left' ? bx - boxW / 2 : bbCfg?.align === 'right' ? bx + boxW / 2 : bx;
+    let ly = by - ((lines.length - 1) * step) / 2;
+    for (const line of lines) {
+      ctx.fillText(line, tx, ly);
+      ly += step;
+    }
+    ctx.restore();
+  }
+  const bioCfg = cover.faceElements?.['author-bio'];
+  if (bioCfg?.visible !== false && cover.authorBio?.trim()) {
+    const sz = Math.round((bioCfg?.fontSize ?? 11.5) * scaleFactor);
+    const bx = ((bioCfg?.xPct ?? 50) / 100) * faceW;
+    const by = ((bioCfg?.yPct ?? 68) / 100) * faceH;
+    const boxW = ((bioCfg?.widthPct ?? 80) / 100) * faceW;
+    const lines = wrapCanvasLines(ctx, cover.authorBio, boxW);
+    const step = sz * (bioCfg?.lineHeight ?? 1.5);
+    ctx.save();
+    ctx.fillStyle = bioCfg?.color || cover.textColor;
+    ctx.font = `${bioCfg?.italic ? 'italic ' : ''}${bioCfg?.fontWeight ?? '400'} ${sz}px ${bioCfg?.fontFamily ? resolveEffectiveFontCss('garamond', bioCfg.fontFamily) : fontStack}`;
+    ctx.textAlign = bioCfg?.align ?? 'left';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = bioCfg?.opacity ?? 0.78;
+    const tx = bioCfg?.align === 'left' ? bx - boxW / 2 : bioCfg?.align === 'right' ? bx + boxW / 2 : bx;
+    let ly = by - ((lines.length - 1) * step) / 2;
+    for (const line of lines) {
+      ctx.fillText(line, tx, ly);
+      ly += step;
+    }
+    ctx.restore();
+  }
+
+  // Customized scanner code rendering on designated face (back/front/spine)
+  const barcode = cover.barcode;
+  if (barcode && barcode.visible && cover.showBarcodeBox !== false) {
+    const svgUrl = encodeSvgStringToDataUrl(buildScannerCodeSvgMarkup(barcode));
+    const bcImg = await loadImage(svgUrl);
+    if (bcImg) {
+      const targetRect =
+        barcode.face === 'front'
+          ? { ox: faceW + spineW, w: faceW }
+          : barcode.face === 'spine'
+            ? { ox: faceW, w: spineW }
+            : { ox: 0, w: faceW };
+      const bw = (barcode.widthPct / 100) * targetRect.w;
+      const bh = (barcode.heightPct / 100) * faceH;
+      const cx = targetRect.ox + (barcode.xPct / 100) * targetRect.w;
+      const cy = (barcode.yPct / 100) * faceH;
+      ctx.save();
+      ctx.globalAlpha = barcode.opacity ?? 1;
+      ctx.translate(cx, cy);
+      ctx.rotate(((barcode.rotationDeg || 0) * Math.PI) / 180);
+      ctx.drawImage(bcImg, -bw / 2, -bh / 2, bw, bh);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+
+  // Spine layers & text
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(faceW, 0, spineW, faceH);
+  ctx.clip();
+  drawShapeLayersOnRect(ctx, (cover.shapeLayers ?? []).filter((l) => l.face === 'spine'), faceW, 0, spineW, faceH);
+  await drawGraphicLayersOnRect(ctx, (cover.graphicLayers ?? []).filter((l) => l.face === 'spine'), faceW, 0, spineW, faceH);
+  drawPathLayersOnRect(ctx, (cover.pathLayers ?? []).filter((l) => l.face === 'spine'), faceW, 0, spineW, faceH);
+  const spCfg = cover.faceElements?.['spine-title'];
+  if (spCfg?.visible !== false) {
+    ctx.save();
+    ctx.translate(faceW + ((spCfg?.xPct ?? 50) / 100) * spineW, ((spCfg?.yPct ?? 50) / 100) * faceH);
+    ctx.rotate(Math.PI / 2 + (((spCfg?.rotationDeg ?? 0) * Math.PI) / 180));
+    ctx.fillStyle = spCfg?.color || cover.accentColor;
+    ctx.globalAlpha = spCfg?.opacity ?? 1;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 ${Math.round(spineW * 0.34)}px ${fontStack}`;
+    ctx.fillText(`${cover.spineTitle || project.title}  —  ${penName}`, 0, 0);
+    ctx.restore();
+  }
   ctx.restore();
 
   // Front face
-  await paintFrontFaceOnContext(ctx, project, faceW + spineW, 0, faceW, faceH);
+  await paintFrontFaceOnContext(ctx, project, faceW + spineW, 0, faceW, faceH, {
+    transparentBackground: Boolean(cover.bgImageSpanWrap && cover.backgroundImageDataUrl),
+  });
 
   // Trim seam hairlines
   ctx.strokeStyle = 'rgba(255,255,255,0.18)';

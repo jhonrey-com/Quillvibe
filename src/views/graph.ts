@@ -70,6 +70,11 @@ const ALL_GRAPH_KINDS: readonly GraphNodeKind[] = [
 ];
 
 let graphViewMode: GraphViewMode = 'storyboard';
+let graphPointerTool: 'select' | 'hand' = 'select';
+let minimapCollapsed = false;
+let spacePanHeld = false;
+let openGraphPopover: 'none' | 'filter' | 'style' | 'add' | 'layout' | 'sync' | 'export' | 'force' = 'none';
+let searchExpanded = false;
 let zoomScale = 1;
 let panX = 0;
 let panY = 0;
@@ -96,6 +101,7 @@ let pathSourceId = '';
 let pathTargetId = '';
 let activeForceRafId: number | null = null;
 let activeGraphKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+let activeGraphKeyUpHandler: ((e: KeyboardEvent) => void) | null = null;
 let activeGraphWheelHandler: ((e: WheelEvent) => void) | null = null;
 
 function withGraph(
@@ -213,113 +219,6 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     edgeCounts.set(e.targetId, (edgeCounts.get(e.targetId) ?? 0) + 1);
   }
 
-  // Mode toggle buttons
-  const modeToggle = el(
-    'div',
-    { className: 'bv-subbar-group', style: { gap: '2px' } },
-    el('button', {
-      className: `bv-fmt-btn${graphViewMode === 'storyboard' ? ' is-active' : ''}`,
-      text: 'Storyboard',
-      attrs: { type: 'button', title: 'Spatial infinite storyboard cards, groups & smart connectors' },
-      on: {
-        click: () => {
-          graphViewMode = 'storyboard';
-          renderGraphView(container, actions);
-        },
-      },
-    }),
-    el('button', {
-      className: `bv-fmt-btn${graphViewMode === 'force' ? ' is-active' : ''}`,
-      text: 'Force Graph',
-      attrs: { type: 'button', title: 'Interactive physics constellation, depth filter & pathfinder' },
-      on: {
-        click: () => {
-          graphViewMode = 'force';
-          renderGraphView(container, actions);
-        },
-      },
-    }),
-  );
-
-  const filterSelect = el(
-    'select',
-    {
-      className: 'bv-select',
-      attrs: { 'aria-label': 'Filter graph node types' },
-      on: {
-        change: () => {
-          activeKindFilter = filterSelect.value as GraphNodeKind | 'all';
-          renderGraphView(container, actions);
-        },
-      },
-    },
-    el('option', { text: 'All Types', attrs: { value: 'all', selected: activeKindFilter === 'all' } }),
-    ...ALL_GRAPH_KINDS.map((k) =>
-      el('option', { text: GRAPH_KIND_LABELS[k], attrs: { value: k, selected: activeKindFilter === k } }),
-    ),
-  );
-
-  const densitySelect = el(
-    'select',
-    {
-      className: 'bv-select',
-      attrs: { 'aria-label': 'Graph card density' },
-      on: {
-        change: () => {
-          graphDensity = densitySelect.value as GraphDensity;
-          renderGraphView(container, actions);
-        },
-      },
-    },
-    el('option', { text: 'View: Detailed', attrs: { value: 'detailed', selected: graphDensity === 'detailed' } }),
-    el('option', { text: 'View: Standard', attrs: { value: 'standard', selected: graphDensity === 'standard' } }),
-    el('option', { text: 'View: Compact', attrs: { value: 'compact', selected: graphDensity === 'compact' } }),
-  );
-
-  const edgeStyleSel = el(
-    'select',
-    {
-      className: 'bv-select',
-      attrs: { 'aria-label': 'Connector routing mode' },
-      on: {
-        change: () => {
-          edgeRouting = edgeStyleSel.value as GraphRoutingMode;
-          renderGraphView(container, actions);
-        },
-      },
-    },
-    el('option', { text: 'Lines: Elbow', attrs: { value: 'elbow', selected: edgeRouting === 'elbow' } }),
-    el('option', { text: 'Lines: Curved', attrs: { value: 'curved', selected: edgeRouting === 'curved' } }),
-    el('option', { text: 'Lines: Straight', attrs: { value: 'straight', selected: edgeRouting === 'straight' } }),
-  );
-
-  const layoutSelect = el(
-    'select',
-    {
-      className: 'bv-select',
-      attrs: { 'aria-label': 'Auto-arrange graph layout' },
-      on: {
-        change: () => {
-          const val = layoutSelect.value as GraphLayoutMode;
-          panX = 0;
-          panY = 0;
-          zoomScale = 1;
-          withGraph(actions, (g) =>
-            val === 'radial'
-              ? applyRadialLayout(g)
-              : val === 'flow'
-                ? applyTimelineFlowLayout(g)
-                : applyAutoLayout(g),
-          );
-        },
-      },
-    },
-    el('option', { text: 'Layout…', attrs: { value: '', selected: true, disabled: true } }),
-    el('option', { text: 'Arrange Columns', attrs: { value: 'columns' } }),
-    el('option', { text: 'Radial Cast Hub', attrs: { value: 'radial' } }),
-    el('option', { text: 'Timeline Story Flow', attrs: { value: 'flow' } }),
-  );
-
   const newKindSelect = el(
     'select',
     { className: 'bv-select', attrs: { 'aria-label': 'New node type' } },
@@ -328,19 +227,25 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
 
   const newLabelInput = el('input', {
     className: 'bv-input',
-    style: { width: '124px', height: '26px' },
-    attrs: { type: 'text', placeholder: 'Add node…', 'aria-label': 'New graph node title' },
+    style: { width: '132px', height: '26px' },
+    attrs: { type: 'text', placeholder: 'Node title…', 'aria-label': 'New graph node title' },
   });
 
   let applySearchHighlight = () => {};
   const searchInput = el('input', {
     className: 'bv-input',
-    style: { width: '122px', height: '26px' },
-    attrs: { type: 'search', value: graphSearchQuery, placeholder: 'Find node/#tag…', 'aria-label': 'Search graph nodes' },
+    style: { width: '136px', height: '26px' },
+    attrs: { type: 'search', value: graphSearchQuery, placeholder: 'Find node or #tag…', 'aria-label': 'Search graph nodes' },
     on: {
       input: () => {
         graphSearchQuery = searchInput.value;
         applySearchHighlight();
+      },
+      keydown: (e) => {
+        if (e.key === 'Escape') {
+          searchExpanded = false;
+          renderGraphView(container, actions);
+        }
       },
     },
   });
@@ -348,24 +253,26 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
   let canvasWrap!: HTMLElement;
   let storyboardViewportEl: HTMLElement | null = null;
   let storyboardSyncGrid: (() => void) | null = null;
+  let syncZoomReadout: (() => void) | null = null;
 
   const applyGraphZoom = (nextZoom: number, anchorClientX?: number, anchorClientY?: number) => {
     const prevZoom = Math.max(0.25, zoomScale);
-    const clampedZoom = Math.max(0.25, Math.min(2.5, Number(nextZoom.toFixed(3))));
+    const clampedZoom = Math.max(0.25, Math.min(2.5, Number(nextZoom.toFixed(4))));
     if (canvasWrap) {
       const rect = canvasWrap.getBoundingClientRect();
       const cx = typeof anchorClientX === 'number' ? anchorClientX : rect.left + rect.width / 2;
       const cy = typeof anchorClientY === 'number' ? anchorClientY : rect.top + rect.height / 2;
       const wx = (cx - rect.left - panX) / prevZoom;
       const wy = (cy - rect.top - panY) / prevZoom;
-      panX = Math.round(cx - rect.left - wx * clampedZoom);
-      panY = Math.round(cy - rect.top - wy * clampedZoom);
+      panX = cx - rect.left - wx * clampedZoom;
+      panY = cy - rect.top - wy * clampedZoom;
     }
     zoomScale = clampedZoom;
     if (storyboardViewportEl) {
       storyboardViewportEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
       storyboardSyncGrid?.();
     }
+    syncZoomReadout?.();
   };
 
   const fitCanvas = (nodesSubset?: StoryGraphNode[]) => {
@@ -492,224 +399,34 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     });
   };
 
-  const subbar = el(
-    'div',
-    { className: 'bv-subbar' },
-    modeToggle,
-    el(
-      'div',
-      { className: 'bv-subbar-group' },
-      newKindSelect,
-      newLabelInput,
-      el(
-        'button',
-        {
-          className: 'bv-mini-btn',
-          tooltip: { title: 'Add Node', short: 'Create a node of the selected type on the canvas.' },
-          attrs: { type: 'button' },
-          on: {
-            click: () => {
-              const kind = newKindSelect.value as GraphNodeKind;
-              const label = newLabelInput.value.trim() || `New ${GRAPH_KIND_LABELS[kind]}`;
-              let createdId = '';
-              withGraph(actions, (g) => {
-                const res = addGraphNode(g, {
-                  kind,
-                  label,
-                  x: Math.round((280 - panX) / zoomScale + (g.nodes.length % 5) * 45),
-                  y: Math.round((180 - panY) / zoomScale + (g.nodes.length % 4) * 45),
-                });
-                createdId = res.node.id;
-                return res.graph;
-              }, false);
-              selectedEdgeId = '';
-              selectedGroupId = '';
-              actions.setState({ activeGraphNodeId: createdId }, true);
-            },
-          },
-        },
-        icon('plus', 12),
-        'Node',
-      ),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: '+ Group',
-        tooltip: { title: 'Add Act / Section Frame', short: 'Create a container frame that moves child cards together.' },
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            withGraph(actions, (g) =>
-              addGraphGroup(g, {
-                x: Math.round((160 - panX) / zoomScale),
-                y: Math.round((110 - panY) / zoomScale),
-              }),
-            );
-          },
-        },
-      }),
-      el('button', {
-        className: `bv-fmt-btn${connectMode ? ' is-active' : ''}`,
-        text: connectMode ? 'Click 2 Nodes…' : 'Connect',
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            connectMode = !connectMode;
-            connectSourceId = '';
-            renderGraphView(container, actions);
-          },
-        },
-      }),
-      searchInput,
-    ),
-    el(
-      'div',
-      { className: 'bv-subbar-group' },
-      graphViewMode === 'storyboard' ? densitySelect : null,
-      graphViewMode === 'storyboard' ? edgeStyleSel : null,
-      layoutSelect,
-      filterSelect,
-      graphViewMode === 'storyboard'
-        ? el('button', {
-            className: `bv-mini-btn${snapToGrid ? ' is-active' : ''}`,
-            text: 'Grid',
-            attrs: { type: 'button' },
-            on: {
-              click: () => {
-                snapToGrid = !snapToGrid;
-                renderGraphView(container, actions);
-              },
-            },
-          })
-        : null,
-      el('button', {
-        className: `bv-mini-btn${showEdgeLabels ? ' is-active' : ''}`,
-        text: 'Labels',
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            showEdgeLabels = !showEdgeLabels;
-            renderGraphView(container, actions);
-          },
-        },
-      }),
-      (() => {
-        const boardThemeSel = el(
-          'select',
-          {
-            className: 'bv-select',
-            attrs: { 'aria-label': 'Story Graph board background' },
-            tooltip: { title: 'Board Surface', short: 'Choose background style for the Story Graph canvas.' },
-            on: {
-              change: () =>
-                withGraph(actions, (g) => ({
-                  ...g,
-                  boardTheme: boardThemeSel.value as GraphBoardTheme,
-                })),
-            },
-          },
-          el('option', { text: 'Board: Obsidian Dots', attrs: { value: 'obsidian-dots', selected: (graph.boardTheme ?? 'obsidian-dots') === 'obsidian-dots' } }),
-          el('option', { text: 'Board: Slate Blueprint', attrs: { value: 'slate-blueprint', selected: graph.boardTheme === 'slate-blueprint' } }),
-          el('option', { text: 'Board: Warm Paper', attrs: { value: 'warm-paper', selected: graph.boardTheme === 'warm-paper' } }),
-          el('option', { text: 'Board: Charcoal Solid', attrs: { value: 'charcoal-solid', selected: graph.boardTheme === 'charcoal-solid' } }),
-          el('option', { text: 'Board: Ivory Grid', attrs: { value: 'ivory-grid', selected: graph.boardTheme === 'ivory-grid' } }),
-        );
-        return boardThemeSel;
-      })(),
-      el('button', {
-        className: `bv-mini-btn${graph.autoSyncWithBook !== false ? ' is-active' : ''}`,
-        text: graph.autoSyncWithBook !== false ? 'Auto-Sync: On' : 'Auto-Sync: Off',
-        tooltip: {
-          title: 'Two-Way Book Sync',
-          short: 'Keep linked Scene and Story Bible titles/notes synchronized with Story Graph edits.',
-        },
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            const nextAuto = !(graph.autoSyncWithBook !== false);
-            withGraph(actions, (g) => ({ ...g, autoSyncWithBook: nextAuto }));
-            actions.notify(nextAuto ? 'Two-way Story Graph sync enabled' : 'Two-way Story Graph sync paused');
-          },
-        },
-      }),
-      el('button', {
-        className: 'bv-fmt-btn',
-        text: 'Sync Now',
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            actions.mutateProject((prev) => ({
-              ...prev,
-              storyGraph: seedGraphFromProject(prev),
-            }));
-            actions.notify('Synced graph with Story Bible and Manuscript');
-          },
-        },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'Fit',
-        tooltip: { title: 'Fit Canvas (Shift+1)', short: 'Frame the entire graph cleanly inside the viewport.' },
-        attrs: { type: 'button' },
-        on: { click: () => fitCanvas() },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: '.canvas',
-        tooltip: { title: 'Export .canvas JSON', short: 'Save lossless JSON Canvas board file.' },
-        attrs: { type: 'button' },
-        on: { click: exportCanvasJson },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'Import',
-        tooltip: { title: 'Import .canvas JSON', short: 'Load an existing .canvas spatial board into this book.' },
-        attrs: { type: 'button' },
-        on: { click: () => canvasImportInput.click() },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'PNG',
-        tooltip: { title: 'Export High-Res PNG', short: 'Render full spatial board to PNG image.' },
-        attrs: { type: 'button' },
-        on: { click: exportHighResPng },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'SVG',
-        attrs: { type: 'button' },
-        on: {
-          click: () => {
-            const svgOut = exportGraphAsSvgString(graph);
-            void exportGenericFile({
-              suggestedName: `${project.title || 'story'}-graph`,
-              extension: 'svg',
-              description: 'Story Graph Vector SVG',
-              mimeType: 'image/svg+xml;charset=utf-8',
-              textContent: svgOut,
-            }).then((out) => {
-              if (out) actions.notify('Exported Story Graph SVG');
-            });
-          },
-        },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'Undo',
-        attrs: { type: 'button', disabled: !actions.canUndo() },
-        on: { click: () => actions.undo() },
-      }),
-      el('button', {
-        className: 'bv-mini-btn',
-        text: 'Redo',
-        attrs: { type: 'button', disabled: !actions.canRedo() },
-        on: { click: () => actions.redo() },
-      }),
-    ),
-  );
+  const createNewNodeFromInputs = (closePopover = false) => {
+    const kind = (newKindSelect.value as GraphNodeKind) || 'note';
+    const label = newLabelInput.value.trim() || `New ${GRAPH_KIND_LABELS[kind]}`;
+    const cw = Math.max(480, canvasWrap?.clientWidth || 720);
+    const ch = Math.max(360, canvasWrap?.clientHeight || 480);
+    let createdId = '';
+    withGraph(actions, (g) => {
+      const res = addGraphNode(g, {
+        kind,
+        label,
+        x: Math.round((cw * 0.45 - panX) / zoomScale + (g.nodes.length % 5) * 32),
+        y: Math.round((ch * 0.42 - panY) / zoomScale + (g.nodes.length % 4) * 32),
+      });
+      createdId = res.node.id;
+      return res.graph;
+    }, false);
+    selectedEdgeId = '';
+    selectedGroupId = '';
+    if (closePopover) openGraphPopover = 'none';
+    actions.setState({ activeGraphNodeId: createdId }, true);
+  };
 
-  // Scoped keyboard shortcuts (Shift+1/2, Ctrl/Cmd + +/-/0) & trackpad/wheel zoom for Story Graph
+  // Scoped keyboard shortcuts (V/H/C, Space-pan, Shift+1/2, Ctrl/Cmd + +/-/0) & trackpad/wheel pan+zoom
   if (activeGraphKeyHandler) {
     window.removeEventListener('keydown', activeGraphKeyHandler);
+  }
+  if (activeGraphKeyUpHandler) {
+    window.removeEventListener('keyup', activeGraphKeyUpHandler);
   }
   activeGraphKeyHandler = (e: KeyboardEvent) => {
     if (!document.body.contains(canvasWrap)) {
@@ -720,7 +437,21 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+    if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault();
+      spacePanHeld = true;
+      canvasWrap.dataset.spacePan = 'true';
+    } else if (!mod && !e.shiftKey && e.key.toLowerCase() === 'v') {
+      graphPointerTool = 'select';
+      renderGraphView(container, actions);
+    } else if (!mod && !e.shiftKey && e.key.toLowerCase() === 'h') {
+      graphPointerTool = 'hand';
+      renderGraphView(container, actions);
+    } else if (!mod && !e.shiftKey && e.key.toLowerCase() === 'c') {
+      connectMode = !connectMode;
+      connectSourceId = '';
+      renderGraphView(container, actions);
+    } else if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
       e.preventDefault();
       applyGraphZoom(zoomScale * 1.15);
     } else if (mod && (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
@@ -739,6 +470,11 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       );
       if (targetNodes.length > 0) fitCanvas(targetNodes);
     } else if (e.key === 'Escape') {
+      if (openGraphPopover !== 'none') {
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+        return;
+      }
       if (state.activeGraphNodeId || selectedEdgeId || selectedGroupId || selectedNodeIds.size > 0 || connectMode) {
         selectedEdgeId = '';
         selectedGroupId = '';
@@ -749,7 +485,14 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       }
     }
   };
+  activeGraphKeyUpHandler = (e: KeyboardEvent) => {
+    if (e.code === 'Space') {
+      spacePanHeld = false;
+      if (canvasWrap) delete canvasWrap.dataset.spacePan;
+    }
+  };
   window.addEventListener('keydown', activeGraphKeyHandler);
+  window.addEventListener('keyup', activeGraphKeyUpHandler);
 
   if (activeGraphWheelHandler) {
     window.removeEventListener('wheel', activeGraphWheelHandler);
@@ -772,24 +515,23 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       applyGraphZoom(zoomScale * factor, e.clientX, e.clientY);
       return;
     }
-    if (Math.abs(e.deltaX) > 0 || e.shiftKey) {
-      panX -= e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
-      if (!e.shiftKey) panY -= e.deltaY;
-      if (storyboardViewportEl) {
-        storyboardViewportEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
-        storyboardSyncGrid?.();
-      }
-      return;
+    const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    panX -= e.shiftKey && Math.abs(dx) < 0.01 ? dy : dx;
+    panY -= e.shiftKey ? 0 : dy;
+    if (storyboardViewportEl) {
+      storyboardViewportEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
+      storyboardSyncGrid?.();
     }
-    const rawStep = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    const factor = Math.exp(-Math.max(-180, Math.min(180, rawStep)) * 0.0038);
-    applyGraphZoom(zoomScale * factor, e.clientX, e.clientY);
   };
   window.addEventListener('wheel', activeGraphWheelHandler, { passive: false });
 
   canvasWrap = el('div', {
     className: 'bv-graph-canvas-wrap',
-    dataset: { boardTheme: graph.boardTheme ?? 'obsidian-dots' },
+    dataset: {
+      boardTheme: graph.boardTheme ?? 'obsidian-dots',
+      tool: graphPointerTool,
+    },
   });
 
   let gestureGraphZoom = zoomScale;
@@ -811,6 +553,8 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     }) as EventListener,
     { passive: false },
   );
+
+  let forceHudContent: HTMLElement | null = null;
 
   if (graphViewMode === 'force') {
     // ================= FORCE-DIRECTED GRAPH MODE (2D CANVAS @ 60FPS) =================
@@ -901,9 +645,9 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       ...graph.nodes.map((n) => el('option', { text: n.label, attrs: { value: n.id, selected: pathTargetId === n.id } })),
     );
 
-    const hud = el(
+    forceHudContent = el(
       'div',
-      { className: 'qv-force-hud' },
+      { className: 'qv-graph-hud-popover-body' },
       el('span', { className: 'bv-panel-title', text: 'Force Simulation' }),
       addSliderRow('Center Gravity', 0.01, 0.25, 0.01, forceParams.centerForce, (v) => (forceParams.centerForce = v)),
       addSliderRow('Repulsion', 1200, 14000, 200, forceParams.repelForce, (v) => (forceParams.repelForce = v)),
@@ -915,8 +659,6 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
         ? el('div', { className: 'bv-mono-tag', text: `Path: ${highlightedPath.nodeIds.length - 1} steps` })
         : null,
     );
-    hud.addEventListener('pointerdown', (e) => e.stopPropagation());
-    canvasWrap.appendChild(hud);
 
     const toWorld = (clientX: number, clientY: number) => {
       const r = canvas.getBoundingClientRect();
@@ -941,8 +683,13 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     let fOrigPanY = panY;
 
     canvas.addEventListener('pointerdown', (e) => {
+      if (openGraphPopover !== 'none') {
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+        return;
+      }
       const w = toWorld(e.clientX, e.clientY);
-      const hit = pickBodyAt(w.x, w.y);
+      const hit = !spacePanHeld && graphPointerTool !== 'hand' ? pickBodyAt(w.x, w.y) : null;
       if (hit) {
         draggedBodyId = hit.id;
         draggedMoved = false;
@@ -980,7 +727,7 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       }
       const hit = pickBodyAt(w.x, w.y);
       hoverNodeId = hit?.id ?? null;
-      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      canvas.style.cursor = spacePanHeld || graphPointerTool === 'hand' ? 'grab' : hit ? 'pointer' : 'default';
     });
 
     canvas.addEventListener('pointerup', () => {
@@ -1025,12 +772,52 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       sim.step(forceParams);
       const ctx = canvas.getContext('2d');
       if (ctx) {
+        const bTheme = graph.boardTheme ?? 'obsidian-dots';
+        const bgHex =
+          bTheme === 'slate-blueprint'
+            ? '#0b121b'
+            : bTheme === 'warm-paper'
+              ? '#181410'
+              : bTheme === 'ivory-grid'
+                ? '#f2efe9'
+                : '#07080a';
         ctx.save();
         ctx.scale(dpr, dpr);
-        ctx.fillStyle = '#07080a';
+        ctx.fillStyle = bgHex;
         ctx.fillRect(0, 0, cw, ch);
         ctx.translate(panX, panY);
         ctx.scale(zoomScale, zoomScale);
+
+        // World-locked dot/grid backdrop in exact world space (never shifts on pan or zoom)
+        if (bTheme !== 'charcoal-solid') {
+          const step = zoomScale < 0.45 ? 48 : 24;
+          const x0 = Math.floor(-panX / zoomScale / step) * step;
+          const x1 = Math.ceil((cw - panX) / zoomScale / step) * step;
+          const y0 = Math.floor(-panY / zoomScale / step) * step;
+          const y1 = Math.ceil((ch - panY) / zoomScale / step) * step;
+          if (bTheme === 'slate-blueprint' || bTheme === 'ivory-grid') {
+            ctx.strokeStyle = bTheme === 'ivory-grid' ? 'rgba(24,24,22,0.08)' : 'rgba(120,170,235,0.12)';
+            ctx.lineWidth = 1 / Math.max(0.25, zoomScale);
+            ctx.beginPath();
+            for (let gx = x0; gx <= x1; gx += step) {
+              ctx.moveTo(gx, y0);
+              ctx.lineTo(gx, y1);
+            }
+            for (let gy = y0; gy <= y1; gy += step) {
+              ctx.moveTo(x0, gy);
+              ctx.lineTo(x1, gy);
+            }
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = bTheme === 'warm-paper' ? 'rgba(218,186,136,0.18)' : 'rgba(255,255,255,0.15)';
+            const r = Math.min(2.1, Math.max(0.75, 1.05 / Math.sqrt(Math.max(0.25, zoomScale))));
+            for (let gx = x0; gx <= x1; gx += step) {
+              for (let gy = y0; gy <= y1; gy += step) {
+                ctx.fillRect(gx - r * 0.5, gy - r * 0.5, r, r);
+              }
+            }
+          }
+        }
 
         const qLower = graphSearchQuery.trim().toLowerCase();
         const activeId = hoverNodeId || state.activeGraphNodeId;
@@ -1083,7 +870,7 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
             ctx.arc(b.x, b.y, 3, 0, Math.PI * 2);
             ctx.fill();
           }
-          ctx.fillStyle = '#eceef2';
+          ctx.fillStyle = bTheme === 'ivory-grid' ? '#181a20' : '#eceef2';
           ctx.font = isSel ? '600 12px Inter, sans-serif' : '500 11px Inter, sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText(node.label, b.x, b.y + b.radius + 13);
@@ -1096,18 +883,65 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     activeForceRafId = requestAnimationFrame(drawFrame);
   } else {
     // ================= SPATIAL STORYBOARD MODE =================
+    const bTheme = graph.boardTheme ?? 'obsidian-dots';
+    const bgPatId = `qv-pat-${Math.random().toString(36).slice(2, 7)}`;
+    const bgSvg = svgEl('svg', {
+      className: 'qv-graph-bg-svg',
+      'aria-hidden': 'true',
+      width: '100%',
+      height: '100%',
+    });
+    const bgDefs = svgEl('defs');
+    const bgPat = svgEl('pattern', {
+      id: bgPatId,
+      width: '24',
+      height: '24',
+      patternUnits: 'userSpaceOnUse',
+      patternTransform: `translate(${panX} ${panY}) scale(${zoomScale})`,
+    });
+    let bgDotEl: SVGElement | null = null;
+    let bgLineEl: SVGElement | null = null;
+    if (bTheme === 'obsidian-dots' || bTheme === 'warm-paper') {
+      bgDotEl = svgEl('circle', {
+        cx: '12',
+        cy: '12',
+        r: String(Math.min(2.1, Math.max(0.75, 1.05 / Math.sqrt(Math.max(0.25, zoomScale))))),
+        fill: bTheme === 'warm-paper' ? 'rgba(218, 186, 136, 0.22)' : 'rgba(255, 255, 255, 0.16)',
+      });
+      bgPat.appendChild(bgDotEl);
+    } else if (bTheme === 'slate-blueprint' || bTheme === 'ivory-grid') {
+      bgLineEl = svgEl('path', {
+        d: 'M 24 0 L 0 0 0 24',
+        fill: 'none',
+        stroke: bTheme === 'ivory-grid' ? 'rgba(24, 24, 22, 0.09)' : 'rgba(120, 170, 235, 0.13)',
+        'stroke-width': String(1 / Math.max(0.25, zoomScale)),
+      });
+      bgPat.appendChild(bgLineEl);
+    }
+    bgDefs.appendChild(bgPat);
+    bgSvg.appendChild(bgDefs);
+    if (bTheme !== 'charcoal-solid') {
+      bgSvg.appendChild(svgEl('rect', { width: '100%', height: '100%', fill: `url(#${bgPatId})` }));
+    }
+    canvasWrap.appendChild(bgSvg);
+
     const viewport = el('div', {
       className: 'bv-graph-viewport',
       style: {
+        transformOrigin: '0 0',
         transform: `translate(${panX}px, ${panY}px) scale(${zoomScale})`,
       },
     });
     storyboardViewportEl = viewport;
 
     const syncCanvasGrid = () => {
-      const step = Math.max(8, Math.round(24 * zoomScale));
-      canvasWrap.style.backgroundPosition = `${panX}px ${panY}px`;
-      canvasWrap.style.backgroundSize = `${step}px ${step}px`;
+      bgPat.setAttribute('patternTransform', `translate(${panX} ${panY}) scale(${zoomScale})`);
+      if (bgDotEl) {
+        bgDotEl.setAttribute('r', String(Math.min(2.1, Math.max(0.75, 1.05 / Math.sqrt(Math.max(0.25, zoomScale))))));
+      }
+      if (bgLineEl) {
+        bgLineEl.setAttribute('stroke-width', String(1 / Math.max(0.25, zoomScale)));
+      }
     };
     storyboardSyncGrid = syncCanvasGrid;
     syncCanvasGrid();
@@ -1170,6 +1004,7 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       // Drag group header to translate frame + all child cards inside it
       const head = grpEl.querySelector<HTMLElement>('.qv-graph-group-head')!;
       head.addEventListener('pointerdown', (e) => {
+        if (graphPointerTool === 'hand' || spacePanHeld) return;
         if ((e.target as HTMLElement).closest('button')) return;
         e.stopPropagation();
         selectedGroupId = grp.id;
@@ -1607,8 +1442,8 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
         if (Math.hypot(e.clientX - panStartClientX, e.clientY - panStartClientY) > 4) {
           panMoved = true;
         }
-        panX = Math.round(panOriginX + (e.clientX - panStartClientX));
-        panY = Math.round(panOriginY + (e.clientY - panStartClientY));
+        panX = panOriginX + (e.clientX - panStartClientX);
+        panY = panOriginY + (e.clientY - panStartClientY);
         viewport.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
         syncCanvasGrid();
       }
@@ -1702,18 +1537,42 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
       if (marqueeBox) {
         marqueeBox.remove();
         marqueeBox = null;
-        const mL = Math.min(marqueeStartX, e.clientX);
-        const mT = Math.min(marqueeStartY, e.clientY);
-        const mR = Math.max(marqueeStartX, e.clientX);
-        const mB = Math.max(marqueeStartY, e.clientY);
-        selectedNodeIds.clear();
-        for (const [nid, cardEl] of nodeCards.entries()) {
-          const r = cardEl.getBoundingClientRect();
-          if (!(r.right < mL || r.left > mR || r.bottom < mT || r.top > mB)) {
-            selectedNodeIds.add(nid);
+        const dragDist = Math.hypot(e.clientX - marqueeStartX, e.clientY - marqueeStartY);
+        if (dragDist <= 4) {
+          const hadSelection =
+            Boolean(state.activeGraphNodeId) ||
+            Boolean(selectedEdgeId) ||
+            Boolean(selectedGroupId) ||
+            selectedNodeIds.size > 0 ||
+            connectMode;
+          selectedEdgeId = '';
+          selectedGroupId = '';
+          selectedNodeIds.clear();
+          connectMode = false;
+          connectSourceId = '';
+          if (hadSelection) {
+            if (state.activeGraphNodeId) {
+              actions.setState({ activeGraphNodeId: '' }, true);
+            } else {
+              renderGraphView(container, actions);
+            }
           }
+        } else {
+          const mL = Math.min(marqueeStartX, e.clientX);
+          const mT = Math.min(marqueeStartY, e.clientY);
+          const mR = Math.max(marqueeStartX, e.clientX);
+          const mB = Math.max(marqueeStartY, e.clientY);
+          if (!e.shiftKey) selectedNodeIds.clear();
+          selectedEdgeId = '';
+          selectedGroupId = '';
+          for (const [nid, cardEl] of nodeCards.entries()) {
+            const r = cardEl.getBoundingClientRect();
+            if (!(r.right < mL || r.left > mR || r.bottom < mT || r.top > mB)) {
+              selectedNodeIds.add(nid);
+            }
+          }
+          renderGraphView(container, actions);
         }
-        renderGraphView(container, actions);
       }
 
       panning = false;
@@ -1733,7 +1592,7 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
           tooltip: { title: 'Drag Port to Connect or Spawn', short: 'Drop onto another card to connect, or onto empty canvas to spawn + connect.' },
           on: {
             pointerdown: (e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || graphPointerTool === 'hand' || spacePanHeld) return;
               e.stopPropagation();
               portDragSourceId = node.id;
               portDragSide = side;
@@ -1789,7 +1648,7 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
           },
           on: {
             pointerdown: (e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || graphPointerTool === 'hand' || spacePanHeld) return;
               e.stopPropagation();
               if (connectMode) {
                 if (!connectSourceId) {
@@ -1911,7 +1770,23 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     requestAnimationFrame(() => updateConnectedEdgesLive(''));
 
     canvasWrap.addEventListener('pointerdown', (e) => {
-      if (e.button === 0 && e.shiftKey) {
+      if (openGraphPopover !== 'none') {
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+        return;
+      }
+      const isPanGesture = e.button === 1 || spacePanHeld || (e.button === 0 && graphPointerTool === 'hand');
+      if (isPanGesture) {
+        panning = true;
+        panMoved = false;
+        panStartClientX = e.clientX;
+        panStartClientY = e.clientY;
+        panOriginX = panX;
+        panOriginY = panY;
+        attachGlobalDrag();
+        return;
+      }
+      if (e.button === 0 && graphPointerTool === 'select') {
         marqueeStartX = e.clientX;
         marqueeStartY = e.clientY;
         marqueeBox = el('div', {
@@ -1920,21 +1795,20 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
         });
         document.body.appendChild(marqueeBox);
         attachGlobalDrag();
-        return;
       }
-      if (e.button !== 0 && e.button !== 1) return;
-      panning = true;
-      panMoved = false;
-      panStartClientX = e.clientX;
-      panStartClientY = e.clientY;
-      panOriginX = panX;
-      panOriginY = panY;
-      attachGlobalDrag();
     });
 
     canvasWrap.addEventListener('dblclick', (e) => {
       const target = e.target as HTMLElement;
-      if (target.closest('.bv-graph-node') || target.closest('.qv-graph-group')) return;
+      if (
+        target.closest('.bv-graph-node') ||
+        target.closest('.qv-graph-group') ||
+        target.closest('.qv-graph-hud-bar') ||
+        target.closest('.qv-graph-hud-popover') ||
+        target.closest('.qv-graph-minimap')
+      ) {
+        return;
+      }
       const cRect = canvasWrap.getBoundingClientRect();
       const worldX = Math.round((e.clientX - cRect.left - panX) / zoomScale - 84);
       const worldY = Math.round((e.clientY - cRect.top - panY) / zoomScale - 32);
@@ -1951,12 +1825,39 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
 
     canvasWrap.appendChild(viewport);
 
-    // Minimap widget (bottom-left) showing nodes, groups & clickable navigation
+    // Collapsible Minimap widget (bottom-left) showing nodes, groups & clickable navigation
     const minimapCanvas = document.createElement('canvas');
     minimapCanvas.width = 168;
     minimapCanvas.height = 112;
-    const minimap = el('div', { className: 'qv-graph-minimap' }, minimapCanvas);
+    const minimap = el(
+      'div',
+      { className: `qv-graph-minimap${minimapCollapsed ? ' is-collapsed' : ''}` },
+      el(
+        'button',
+        {
+          className: 'qv-graph-minimap-toggle',
+          attrs: {
+            type: 'button',
+            'aria-label': minimapCollapsed ? 'Expand Minimap' : 'Collapse Minimap',
+          },
+          tooltip: {
+            title: minimapCollapsed ? 'Show Minimap' : 'Hide Minimap',
+            short: 'Toggle spatial board overview minimap.',
+            placement: 'top',
+          },
+          on: {
+            click: () => {
+              minimapCollapsed = !minimapCollapsed;
+              renderGraphView(container, actions);
+            },
+          },
+        },
+        icon(minimapCollapsed ? 'fullscreen' : 'fullscreen-exit', 11),
+      ),
+      minimapCollapsed ? null : minimapCanvas,
+    );
     const drawMinimap = () => {
+      if (minimapCollapsed) return;
       const mctx = minimapCanvas.getContext('2d');
       if (!mctx) return;
       mctx.clearRect(0, 0, 168, 112);
@@ -2332,34 +2233,533 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     );
   }
 
-  if (propsCollapsed) {
-    const reopenSvg = svgEl('svg', { viewBox: '0 0 20 20', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-    reopenSvg.append(
-      svgEl('rect', { x: '2.5', y: '3', width: '15', height: '14', rx: '2.5' }),
-      svgEl('line', { x1: '12.5', y1: '3', x2: '12.5', y2: '17' }),
-      svgEl('polyline', { points: '9 7.5 6.2 10 9 12.5' }),
-    );
-    canvasWrap.appendChild(
-      el(
-        'button',
-        {
-          className: 'bv-mini-btn bv-graph-reopen-props',
-          attrs: {
-            type: 'button',
-            'aria-label': 'Open Graph Properties',
-            title: 'Open Graph Properties',
-          },
-          on: {
-            click: () => {
-              propsCollapsed = false;
-              renderGraphView(container, actions);
-            },
+  // ================= FIGMA-STYLE ICON-ONLY FLOATING HUDS =================
+  const zoomReadoutBtn = el('button', {
+    className: 'qv-graph-hud-zoom-btn',
+    text: `${Math.round(zoomScale * 100)}%`,
+    attrs: { type: 'button', 'aria-label': 'Reset graph zoom to 100%' },
+    tooltip: {
+      title: 'Reset Zoom (100%)',
+      short: 'Click to reset zoom to 100% centered view.',
+      placement: 'top',
+    },
+    on: {
+      click: () => {
+        applyGraphZoom(1);
+      },
+    },
+  });
+  syncZoomReadout = () => {
+    zoomReadoutBtn.textContent = `${Math.round(zoomScale * 100)}%`;
+  };
+
+  const hudIconBtn = (opts: {
+    ic: import('../ui/dom').IconName;
+    label: string;
+    short: string;
+    active?: boolean;
+    disabled?: boolean;
+    placement?: 'bottom' | 'top' | 'right' | 'left';
+    badgeDot?: boolean;
+    onClick: () => void;
+  }) =>
+    el(
+      'button',
+      {
+        className: `qv-graph-hud-btn${opts.active ? ' is-active' : ''}${opts.badgeDot ? ' has-dot' : ''}`,
+        attrs: {
+          type: 'button',
+          'aria-label': opts.label,
+          ...(opts.disabled ? { disabled: true } : {}),
+        },
+        tooltip: {
+          title: opts.label,
+          short: opts.short,
+          placement: opts.placement,
+        },
+        on: {
+          click: (e) => {
+            e.stopPropagation();
+            opts.onClick();
           },
         },
-        reopenSvg,
+      },
+      icon(opts.ic, 14),
+    );
+
+  const togglePopover = (key: typeof openGraphPopover) => {
+    openGraphPopover = openGraphPopover === key ? 'none' : key;
+    renderGraphView(container, actions);
+  };
+
+  const makeChoiceChip = (text: string, active: boolean, onClick: () => void) =>
+    el('button', {
+      className: `bv-mini-btn${active ? ' is-active' : ''}`,
+      text,
+      attrs: { type: 'button' },
+      on: { click: onClick },
+    });
+
+  // 1. Top-Left HUD (Modes, Search, Filter, Board & Line Style, Force Settings)
+  const topLeftHud = el(
+    'div',
+    {
+      className: 'qv-graph-hud-bar is-top-left qv-graph-hud-topleft',
+      on: {
+        pointerdown: (e) => e.stopPropagation(),
+        dblclick: (e) => e.stopPropagation(),
+      },
+    },
+    hudIconBtn({
+      ic: 'corkboard',
+      label: 'Storyboard Canvas',
+      short: 'Spatial infinite storyboard cards, groups & connectors.',
+      active: graphViewMode === 'storyboard',
+      placement: 'right',
+      onClick: () => {
+        graphViewMode = 'storyboard';
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+      },
+    }),
+    hudIconBtn({
+      ic: 'graph',
+      label: 'Force Constellation',
+      short: 'Interactive physics simulation, depth filter & shortest pathfinder.',
+      active: graphViewMode === 'force',
+      placement: 'right',
+      onClick: () => {
+        graphViewMode = 'force';
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+      },
+    }),
+    el('span', { className: 'qv-graph-hud-sep' }),
+    hudIconBtn({
+      ic: 'search',
+      label: 'Search Nodes',
+      short: 'Highlight matching nodes and #tags across the board.',
+      active: searchExpanded || Boolean(graphSearchQuery),
+      placement: 'right',
+      onClick: () => {
+        searchExpanded = !searchExpanded;
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+      },
+    }),
+    searchExpanded || graphSearchQuery
+      ? el('div', { className: 'qv-graph-hud-inline-input' }, searchInput)
+      : null,
+    hudIconBtn({
+      ic: 'filter',
+      label: 'Filter Node Types',
+      short: 'Filter canvas by node category (Character, Plot, Scene, etc.).',
+      active: openGraphPopover === 'filter',
+      badgeDot: activeKindFilter !== 'all',
+      placement: 'right',
+      onClick: () => togglePopover('filter'),
+    }),
+    hudIconBtn({
+      ic: 'appearance',
+      label: 'Board & Line Style',
+      short: 'Configure board surface, card density, connector routing & snap grid.',
+      active: openGraphPopover === 'style',
+      placement: 'right',
+      onClick: () => togglePopover('style'),
+    }),
+    graphViewMode === 'force'
+      ? hudIconBtn({
+          ic: 'settings',
+          label: 'Force Physics & Path Tracer',
+          short: 'Adjust gravity, repulsion, link tension & trace shortest paths.',
+          active: openGraphPopover === 'force',
+          placement: 'right',
+          onClick: () => togglePopover('force'),
+        })
+      : null,
+  );
+
+  // Top-left active popovers
+  if (openGraphPopover === 'filter') {
+    topLeftHud.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-top' },
+        el('div', { className: 'bv-label', text: 'Node Category Filter' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          makeChoiceChip('All Types', activeKindFilter === 'all', () => {
+            activeKindFilter = 'all';
+            renderGraphView(container, actions);
+          }),
+          ...ALL_GRAPH_KINDS.map((k) =>
+            makeChoiceChip(GRAPH_KIND_LABELS[k], activeKindFilter === k, () => {
+              activeKindFilter = k;
+              renderGraphView(container, actions);
+            }),
+          ),
+        ),
       ),
     );
-  } else if (propsDetached) {
+  } else if (openGraphPopover === 'style') {
+    const themeOptions: { id: GraphBoardTheme; label: string }[] = [
+      { id: 'obsidian-dots', label: 'Obsidian Dots' },
+      { id: 'slate-blueprint', label: 'Slate Blueprint' },
+      { id: 'warm-paper', label: 'Warm Paper' },
+      { id: 'charcoal-solid', label: 'Charcoal Solid' },
+      { id: 'ivory-grid', label: 'Ivory Grid' },
+    ];
+    topLeftHud.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-top' },
+        el('div', { className: 'bv-label', text: 'Board Surface' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          ...themeOptions.map((t) =>
+            makeChoiceChip(t.label, (graph.boardTheme ?? 'obsidian-dots') === t.id, () =>
+              withGraph(actions, (g) => ({ ...g, boardTheme: t.id })),
+            ),
+          ),
+        ),
+        graphViewMode === 'storyboard' ? el('div', { className: 'bv-label', text: 'Card Density' }) : null,
+        graphViewMode === 'storyboard'
+          ? el(
+              'div',
+              { className: 'qv-graph-chip-grid' },
+              makeChoiceChip('Detailed', graphDensity === 'detailed', () => {
+                graphDensity = 'detailed';
+                renderGraphView(container, actions);
+              }),
+              makeChoiceChip('Standard', graphDensity === 'standard', () => {
+                graphDensity = 'standard';
+                renderGraphView(container, actions);
+              }),
+              makeChoiceChip('Compact', graphDensity === 'compact', () => {
+                graphDensity = 'compact';
+                renderGraphView(container, actions);
+              }),
+            )
+          : null,
+        graphViewMode === 'storyboard' ? el('div', { className: 'bv-label', text: 'Connector Routing' }) : null,
+        graphViewMode === 'storyboard'
+          ? el(
+              'div',
+              { className: 'qv-graph-chip-grid' },
+              makeChoiceChip('Elbow', edgeRouting === 'elbow', () => {
+                edgeRouting = 'elbow';
+                renderGraphView(container, actions);
+              }),
+              makeChoiceChip('Curved', edgeRouting === 'curved', () => {
+                edgeRouting = 'curved';
+                renderGraphView(container, actions);
+              }),
+              makeChoiceChip('Straight', edgeRouting === 'straight', () => {
+                edgeRouting = 'straight';
+                renderGraphView(container, actions);
+              }),
+            )
+          : null,
+        el('div', { className: 'bv-label', text: 'Canvas Overlays' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          graphViewMode === 'storyboard'
+            ? makeChoiceChip(snapToGrid ? 'Snap Grid: On' : 'Snap Grid: Off', snapToGrid, () => {
+                snapToGrid = !snapToGrid;
+                renderGraphView(container, actions);
+              })
+            : null,
+          makeChoiceChip(showEdgeLabels ? 'Edge Labels: On' : 'Edge Labels: Off', showEdgeLabels, () => {
+            showEdgeLabels = !showEdgeLabels;
+            renderGraphView(container, actions);
+          }),
+        ),
+      ),
+    );
+  } else if (openGraphPopover === 'force' && forceHudContent) {
+    topLeftHud.appendChild(el('div', { className: 'qv-graph-hud-popover is-top' }, forceHudContent));
+  }
+
+  // 2. Bottom-Center Figma Action Dock (Pointer Tools, Creation, Layout, Sync, I/O, Undo/Redo)
+  const bottomDock = el(
+    'div',
+    {
+      className: 'qv-graph-hud-bar is-bottom-center',
+      on: {
+        pointerdown: (e) => e.stopPropagation(),
+        dblclick: (e) => e.stopPropagation(),
+      },
+    },
+    hudIconBtn({
+      ic: 'cursor',
+      label: 'Select Tool (V)',
+      short: 'Click cards or drag across empty space to draw a selection box.',
+      active: graphPointerTool === 'select' && !connectMode,
+      placement: 'top',
+      onClick: () => {
+        graphPointerTool = 'select';
+        connectMode = false;
+        renderGraphView(container, actions);
+      },
+    }),
+    hudIconBtn({
+      ic: 'hand',
+      label: 'Hand / Pan Tool (H)',
+      short: 'Drag anywhere on the board to pan smoothly. Hold Space anytime to pan.',
+      active: graphPointerTool === 'hand',
+      placement: 'top',
+      onClick: () => {
+        graphPointerTool = 'hand';
+        connectMode = false;
+        renderGraphView(container, actions);
+      },
+    }),
+    el('span', { className: 'qv-graph-hud-sep' }),
+    hudIconBtn({
+      ic: 'plus',
+      label: 'Add Node',
+      short: 'Create a new Character, Scene, Plot, Location, or Note card.',
+      active: openGraphPopover === 'add',
+      placement: 'top',
+      onClick: () => togglePopover('add'),
+    }),
+    hudIconBtn({
+      ic: 'frame-box',
+      label: 'Add Section Frame',
+      short: 'Create a collapsible act or group frame that moves nested cards together.',
+      placement: 'top',
+      onClick: () => {
+        openGraphPopover = 'none';
+        withGraph(actions, (g) =>
+          addGraphGroup(g, {
+            x: Math.round((180 - panX) / zoomScale),
+            y: Math.round((130 - panY) / zoomScale),
+          }),
+        );
+      },
+    }),
+    hudIconBtn({
+      ic: 'connector',
+      label: connectMode ? 'Connecting: Click Source & Target' : 'Connect Nodes (C)',
+      short: 'Click a source card then a target card to link them with a connector.',
+      active: connectMode,
+      placement: 'top',
+      onClick: () => {
+        connectMode = !connectMode;
+        connectSourceId = '';
+        openGraphPopover = 'none';
+        renderGraphView(container, actions);
+      },
+    }),
+    el('span', { className: 'qv-graph-hud-sep' }),
+    hudIconBtn({
+      ic: 'layout-auto',
+      label: 'Auto-Arrange Layout',
+      short: 'Organize nodes into balanced Columns, Radial Cast, or Timeline Flow.',
+      active: openGraphPopover === 'layout',
+      placement: 'top',
+      onClick: () => togglePopover('layout'),
+    }),
+    hudIconBtn({
+      ic: 'sync',
+      label: 'Manuscript & Bible Sync',
+      short: 'Configure two-way sync or pull latest scenes and entities into the board.',
+      active: openGraphPopover === 'sync',
+      badgeDot: graph.autoSyncWithBook !== false,
+      placement: 'top',
+      onClick: () => togglePopover('sync'),
+    }),
+    el('span', { className: 'qv-graph-hud-sep' }),
+    hudIconBtn({
+      ic: 'download',
+      label: 'Import & Export Canvas',
+      short: 'Import/export .canvas JSON, High-Res PNG snapshot, or Vector SVG.',
+      active: openGraphPopover === 'export',
+      placement: 'top',
+      onClick: () => togglePopover('export'),
+    }),
+    hudIconBtn({
+      ic: 'undo',
+      label: 'Undo',
+      short: 'Undo the last Story Graph edit.',
+      disabled: !actions.canUndo(),
+      placement: 'top',
+      onClick: () => actions.undo(),
+    }),
+    hudIconBtn({
+      ic: 'redo',
+      label: 'Redo',
+      short: 'Redo an undone Story Graph edit.',
+      disabled: !actions.canRedo(),
+      placement: 'top',
+      onClick: () => actions.redo(),
+    }),
+  );
+
+  // Bottom-center popovers
+  if (openGraphPopover === 'add') {
+    bottomDock.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-bottom' },
+        el('div', { className: 'bv-label', text: 'New Story Graph Card' }),
+        el('div', { className: 'qv-graph-hud-form-row' }, newKindSelect, newLabelInput),
+        el(
+          'div',
+          { style: { display: 'flex', justifyContent: 'flex-end', gap: '6px' } },
+          el('button', {
+            className: 'bv-btn bv-btn-primary',
+            text: 'Place Card',
+            attrs: { type: 'button' },
+            on: { click: () => createNewNodeFromInputs(true) },
+          }),
+        ),
+      ),
+    );
+  } else if (openGraphPopover === 'layout') {
+    const runArrange = (mode: GraphLayoutMode) => {
+      panX = 0;
+      panY = 0;
+      zoomScale = 1;
+      openGraphPopover = 'none';
+      withGraph(actions, (g) =>
+        mode === 'radial'
+          ? applyRadialLayout(g)
+          : mode === 'flow'
+            ? applyTimelineFlowLayout(g)
+            : applyAutoLayout(g),
+      );
+    };
+    bottomDock.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-bottom' },
+        el('div', { className: 'bv-label', text: 'Auto-Arrange Graph' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          makeChoiceChip('Columns', false, () => runArrange('columns')),
+          makeChoiceChip('Radial Cast Hub', false, () => runArrange('radial')),
+          makeChoiceChip('Timeline Story Flow', false, () => runArrange('flow')),
+        ),
+      ),
+    );
+  } else if (openGraphPopover === 'sync') {
+    bottomDock.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-bottom' },
+        el('div', { className: 'bv-label', text: 'Manuscript & Story Bible Sync' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          makeChoiceChip(graph.autoSyncWithBook !== false ? 'Two-Way Auto-Sync: On' : 'Two-Way Auto-Sync: Off', graph.autoSyncWithBook !== false, () => {
+            const nextAuto = !(graph.autoSyncWithBook !== false);
+            withGraph(actions, (g) => ({ ...g, autoSyncWithBook: nextAuto }));
+            actions.notify(nextAuto ? 'Two-way Story Graph sync enabled' : 'Two-way Story Graph sync paused');
+          }),
+          makeChoiceChip('Sync From Book Now', false, () => {
+            openGraphPopover = 'none';
+            actions.mutateProject((prev) => ({
+              ...prev,
+              storyGraph: seedGraphFromProject(prev),
+            }));
+            actions.notify('Synced graph with Story Bible and Manuscript');
+          }),
+        ),
+      ),
+    );
+  } else if (openGraphPopover === 'export') {
+    bottomDock.appendChild(
+      el(
+        'div',
+        { className: 'qv-graph-hud-popover is-bottom' },
+        el('div', { className: 'bv-label', text: 'Import & Export Spatial Board' }),
+        el(
+          'div',
+          { className: 'qv-graph-chip-grid' },
+          makeChoiceChip('Import .canvas', false, () => {
+            openGraphPopover = 'none';
+            canvasImportInput.click();
+          }),
+          makeChoiceChip('Export .canvas', false, () => {
+            openGraphPopover = 'none';
+            exportCanvasJson();
+          }),
+          makeChoiceChip('High-Res PNG', false, () => {
+            openGraphPopover = 'none';
+            exportHighResPng();
+          }),
+          makeChoiceChip('Vector SVG', false, () => {
+            openGraphPopover = 'none';
+            const svgOut = exportGraphAsSvgString(graph);
+            void exportGenericFile({
+              suggestedName: `${project.title || 'story'}-graph`,
+              extension: 'svg',
+              description: 'Story Graph Vector SVG',
+              mimeType: 'image/svg+xml;charset=utf-8',
+              textContent: svgOut,
+            }).then((out) => {
+              if (out) actions.notify('Exported Story Graph SVG');
+            });
+          }),
+        ),
+      ),
+    );
+  }
+
+  // 3. Bottom-Right Zoom & Inspector Pill
+  const bottomRightHud = el(
+    'div',
+    {
+      className: 'qv-graph-hud-bar is-bottom-right',
+      on: {
+        pointerdown: (e) => e.stopPropagation(),
+        dblclick: (e) => e.stopPropagation(),
+      },
+    },
+    hudIconBtn({
+      ic: 'zoom-out',
+      label: 'Zoom Out (Ctrl+-)',
+      short: 'Zoom out centered on viewport.',
+      placement: 'top',
+      onClick: () => applyGraphZoom(zoomScale / 1.15),
+    }),
+    zoomReadoutBtn,
+    hudIconBtn({
+      ic: 'zoom-in',
+      label: 'Zoom In (Ctrl++)',
+      short: 'Zoom in centered on viewport.',
+      placement: 'top',
+      onClick: () => applyGraphZoom(zoomScale * 1.15),
+    }),
+    hudIconBtn({
+      ic: 'fullscreen',
+      label: 'Fit Canvas (Shift+1)',
+      short: 'Frame the entire graph inside the viewport.',
+      placement: 'top',
+      onClick: () => fitCanvas(),
+    }),
+    el('span', { className: 'qv-graph-hud-sep' }),
+    hudIconBtn({
+      ic: 'panel-right',
+      label: propsCollapsed ? 'Open Inspector' : 'Hide Inspector',
+      short: 'Toggle the right-hand node, connector, and board properties inspector.',
+      active: !propsCollapsed,
+      placement: 'top',
+      onClick: () => {
+        propsCollapsed = !propsCollapsed;
+        renderGraphView(container, actions);
+      },
+    }),
+  );
+
+  canvasWrap.append(topLeftHud, bottomDock, bottomRightHud);
+
+  if (!propsCollapsed && propsDetached) {
     canvasWrap.appendChild(propsPanel);
   }
 
@@ -2369,5 +2769,5 @@ export function renderGraphView(container: HTMLElement, rawActions: AppActions):
     canvasWrap,
     !propsCollapsed && !propsDetached ? propsPanel : null,
   );
-  container.append(subbar, canvasImportInput, layout);
+  container.append(canvasImportInput, layout);
 }

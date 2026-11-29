@@ -372,7 +372,7 @@ describe('Manuscript, Bible, Proofread, Pagination, Course & Sync Helpers', () =
     });
     expect(validateSyncServerUrl('http://public.example.com/api').ok).toBe(false);
 
-    expect(ALARM_RINGTONES).toHaveLength(5);
+    expect(ALARM_RINGTONES).toHaveLength(14);
     const ac = new AlarmController({
       getConfig: () => ({ ringtone: 'warm-chime', volume: 0.5 }),
       onTrigger: () => undefined,

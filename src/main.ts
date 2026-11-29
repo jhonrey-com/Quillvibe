@@ -16,6 +16,7 @@ import {
   getDesktopWindowLabel,
   getStartupOpenedFile,
   importLegacyBookFile,
+  isDesktopShellRuntime,
   isDesktopWindowMaximized,
   isTauriRuntime,
   listenDesktopOpenFile,
@@ -346,7 +347,7 @@ const tabManager = new TabManager([starter.id], starter.id);
 function syncTabsFromManager(persistOrder = false): void {
   state.openBookTabIds = tabManager.getTabIds();
   state.activeTabId = tabManager.getActiveTabId();
-  if (persistOrder && isTauriRuntime()) {
+  if (persistOrder && isDesktopShellRuntime()) {
     tabManager.savePersistedOrder(currentWindowLabel);
   }
 }
@@ -435,29 +436,32 @@ function activateDesktopTab(tabId: string): void {
 
 function renderTabDropIndicator(insertionIndex: number | null): void {
   if (!desktopTabBarEl) return;
+  desktopTabBarEl.classList.toggle('is-drop-target', insertionIndex !== null);
+  const shell = desktopTabBarEl.querySelector<HTMLElement>('.qv-tab-strip-shell');
   const tabStrip = desktopTabBarEl.querySelector<HTMLElement>('.qv-tab-strip');
-  if (!tabStrip) return;
-  const existing = tabStrip.querySelector<HTMLElement>('.qv-tab-drop-indicator');
+  if (!shell || !tabStrip) return;
+  const existing = shell.querySelector<HTMLElement>('.qv-tab-drop-indicator');
   if (insertionIndex === null) {
     existing?.remove();
     return;
   }
   const tabs = Array.from(tabStrip.querySelectorAll<HTMLElement>('.qv-book-tab'));
   const clampedIdx = Math.max(0, Math.min(tabs.length, insertionIndex));
-  const stripRect = tabStrip.getBoundingClientRect();
+  const shellRect = shell.getBoundingClientRect();
   let leftPx = 4;
   if (tabs.length > 0) {
     if (clampedIdx < tabs.length) {
       const r = tabs[clampedIdx].getBoundingClientRect();
-      leftPx = r.left - stripRect.left + tabStrip.scrollLeft - 1;
+      leftPx = r.left - shellRect.left - 1;
     } else {
       const last = tabs[tabs.length - 1].getBoundingClientRect();
-      leftPx = last.right - stripRect.left + tabStrip.scrollLeft + 2;
+      leftPx = last.right - shellRect.left + 2;
     }
   }
   const indicator = existing ?? el('div', { className: 'qv-tab-drop-indicator', attrs: { 'aria-hidden': 'true' } });
-  indicator.style.left = `${Math.max(2, Math.round(leftPx))}px`;
-  if (!existing) tabStrip.appendChild(indicator);
+  const maxX = Math.max(4, Math.round(tabStrip.clientWidth > 0 ? tabStrip.clientWidth : shellRect.width));
+  indicator.style.left = `${Math.max(2, Math.min(maxX, Math.round(leftPx)))}px`;
+  if (!existing) shell.appendChild(indicator);
 }
 
 function captureTabHandoffPayload(tabId: string): DetachHandoffPayload | null {
@@ -595,7 +599,7 @@ const tabDragController = new TabDragController({
       state.library = upsertBookInLibrary(state.library, state.project);
       windowSync?.broadcastBookUpdated(state.project.id, stripPrivateAuthorSecrets(state.project));
     }
-    windowSync?.sendTabDropIntoWindow(targetWindowLabel, tabId, insertionIndex);
+    windowSync?.sendTabDropIntoWindow(targetWindowLabel, tabId, insertionIndex, handoff);
     void focusDesktopWindow(targetWindowLabel);
     if (tabManager.getTabIds().length > 1) {
       actions.closeBookTab(tabId);
@@ -2114,7 +2118,7 @@ const actions: AppActions = {
   },
 
   async toggleImmersiveMode(force?: boolean) {
-    if (!isTauriRuntime()) return;
+    if (!isDesktopShellRuntime()) return;
     const target = force !== undefined ? force : !state.immersiveMode;
     const actual = await setDesktopFullscreen(target);
     state.immersiveMode = actual;
@@ -2124,7 +2128,7 @@ const actions: AppActions = {
   },
 
   async openNewWindow(bookId?: string) {
-    if (!isTauriRuntime()) return;
+    if (!isDesktopShellRuntime()) return;
     if (!isEmptyTabId(state.activeTabId)) {
       const syncedLib = upsertBookInLibrary(state.library, state.project);
       state.library = syncedLib;
@@ -2142,6 +2146,23 @@ const actions: AppActions = {
     const winTitle = targetBook
       ? `Quillvibe - ${targetBook.title || 'Untitled Book'}`
       : 'Quillvibe - New Tab';
+    if (!isTauriRuntime()) {
+      const popup = window.open(
+        `desktop.html?bookId=${encodeURIComponent(targetId)}`,
+        '_blank',
+        'width=1280,height=840',
+      );
+      if (popup) {
+        actions.notify(
+          targetBook
+            ? `Opened “${targetBook.title}” in new window`
+            : 'Opened new Quillvibe window',
+        );
+      } else {
+        actions.notify('Pop-up blocked when opening new desktop preview window.');
+      }
+      return;
+    }
     const res = await openBookInNewDesktopWindow(targetId, winTitle);
     if (res.ok) {
       actions.notify(
@@ -2219,7 +2240,7 @@ const actions: AppActions = {
   },
 
   mergeAllWindowsHere() {
-    if (!isTauriRuntime() || !windowSync) return;
+    if (!isDesktopShellRuntime() || !windowSync) return;
     const otherCount = windowSync.getOtherOpenWindowCount();
     if (otherCount === 0) {
       actions.notify('Only this Quillvibe window is currently open.');
@@ -2931,7 +2952,7 @@ function openTabPickerMenu(anchor: HTMLElement): void {
 }
 
 function renderDesktopTabBar(): void {
-  if (!isTauriRuntime() || !desktopTabBarEl) return;
+  if (!isDesktopShellRuntime() || !desktopTabBarEl) return;
   const showTabs = state.settings.enableDesktopBookTabs !== false;
   desktopTabBarEl.style.display = showTabs ? '' : 'none';
   if (topbarLogoEl) topbarLogoEl.style.display = showTabs ? 'none' : '';
@@ -3098,6 +3119,22 @@ function renderDesktopTabBar(): void {
   };
 
   const createTabElement = (id: string, initialTitle: string): HTMLElement => {
+    const closeSvg = svgEl('svg', {
+      width: 10,
+      height: 10,
+      viewBox: '0 0 10 10',
+      fill: 'none',
+      'aria-hidden': 'true',
+    });
+    closeSvg.appendChild(
+      svgEl('path', {
+        d: 'M2.25 2.25L7.75 7.75M7.75 2.25L2.25 7.75',
+        stroke: 'currentColor',
+        'stroke-width': 1.45,
+        'stroke-linecap': 'round',
+      }),
+    );
+
     const closeBtn = el(
       'button',
       {
@@ -3105,10 +3142,16 @@ function renderDesktopTabBar(): void {
         attrs: {
           type: 'button',
           tabindex: '-1',
+          draggable: 'false',
           'aria-label': `Close ${initialTitle} tab`,
         },
         on: {
           pointerdown: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          },
+          mousedown: (e) => {
+            e.preventDefault();
             e.stopPropagation();
           },
           click: (e) => {
@@ -3119,7 +3162,7 @@ function renderDesktopTabBar(): void {
           },
         },
       },
-      '×',
+      closeSvg,
     );
 
     const tabEl = el(
@@ -3135,6 +3178,9 @@ function renderDesktopTabBar(): void {
           'aria-selected': 'false',
         },
         on: {
+          mousedown: (e) => {
+            if (e.button === 1) e.preventDefault();
+          },
           auxclick: (e) => {
             if (e.button === 1 && tabManager.getTabIds().length > 1) {
               e.preventDefault();
@@ -3183,7 +3229,10 @@ function renderDesktopTabBar(): void {
 
     attachContextMenu(tabEl, () => {
       const liveTitle = resolveTabTitle(id);
-      const liveCanClose = tabManager.getTabIds().length > 1;
+      const currentIds = tabManager.getTabIds();
+      const liveCanClose = currentIds.length > 1;
+      const myIdx = currentIds.indexOf(id);
+      const rightIds = myIdx >= 0 ? currentIds.slice(myIdx + 1) : [];
       const liveIsEmpty = isEmptyTabId(id);
       return [
         {
@@ -3193,8 +3242,12 @@ function renderDesktopTabBar(): void {
               label: 'Pop Out to New Window',
               icon: 'window-new' as const,
               onSelect: () => {
-                void actions.openNewWindow(liveIsEmpty ? EMPTY_TAB_PREFIX : id);
-                if (liveCanClose) actions.closeBookTab(id);
+                prepareDetachPersistence(id);
+                void actions.openNewWindow(liveIsEmpty ? EMPTY_TAB_PREFIX : id).then(() => {
+                  if (liveCanClose && tabManager.getTabIds().length > 1) {
+                    actions.closeBookTab(id);
+                  }
+                });
               },
             },
             {
@@ -3205,7 +3258,7 @@ function renderDesktopTabBar(): void {
             ...((windowSync?.getOtherOpenWindowCount() ?? 0) > 0
               ? [
                   {
-                    label: 'Combine All Windows Into This Window',
+                    label: 'Combine All Windows Here',
                     icon: 'split' as const,
                     onSelect: () => actions.mergeAllWindowsHere(),
                   },
@@ -3215,6 +3268,19 @@ function renderDesktopTabBar(): void {
               label: 'Close Tab',
               disabled: !liveCanClose,
               onSelect: () => actions.closeBookTab(id),
+            },
+            {
+              label: 'Close Tabs to the Right',
+              disabled: rightIds.length === 0,
+              onSelect: () => {
+                tabDragController.cancelActiveDrag();
+                const keptIds = currentIds.slice(0, myIdx + 1);
+                const nextActive = keptIds.includes(tabManager.getActiveTabId())
+                  ? tabManager.getActiveTabId()
+                  : id;
+                setTabOrderAndActive(keptIds, nextActive, true);
+                activateTabId(nextActive);
+              },
             },
             {
               label: 'Close Other Tabs',
@@ -3244,6 +3310,7 @@ function renderDesktopTabBar(): void {
       const id = tabEl.dataset.tabId ?? '';
       const isActive = id === state.activeTabId;
       tabEl.classList.toggle('is-active', isActive);
+    tabEl.classList.toggle('has-close', canClose);
       tabEl.setAttribute('aria-selected', String(isActive));
       tabEl.setAttribute('tabindex', isActive ? '0' : '-1');
       if (pendingFocusTabIdAfterRender && pendingFocusTabIdAfterRender === id) {
@@ -3277,6 +3344,7 @@ function renderDesktopTabBar(): void {
     }
 
     tabEl.classList.toggle('is-active', isActive);
+    tabEl.classList.toggle('has-close', canClose);
     tabEl.style.visibility = '';
     tabEl.style.opacity = '';
     tabEl.style.transform = '';
@@ -3425,25 +3493,26 @@ function buildShell(root: HTMLElement): void {
     icon('panel-right', 15),
   );
 
-  topbarWinControlsEl = isTauriRuntime() ? createDesktopWindowControlsEl() : null;
+  topbarWinControlsEl = isDesktopShellRuntime() ? createDesktopWindowControlsEl() : null;
   topbarLogoEl = el(
     'div',
     { className: 'bv-logo-mark', attrs: { 'data-tauri-drag-region': '' } },
     quillvibeLogo(28),
   );
 
-  desktopTabBarEl = isTauriRuntime()
+  desktopTabBarEl = isDesktopShellRuntime()
     ? el('div', {
         className: 'qv-desktop-tabbar',
         attrs: { 'data-tauri-drag-region': '' },
         on: {
           mousedown: (e) => {
-            if (e.button !== 0) return;
+            if (!isTauriRuntime() || e.button !== 0) return;
             const t = e.target as HTMLElement | null;
             if (!t || t.closest('button, .qv-book-tab, a')) return;
             void startDesktopWindowDrag();
           },
           dblclick: (e) => {
+            if (!isTauriRuntime()) return;
             const t = e.target as HTMLElement | null;
             if (!t || t.closest('button, .qv-book-tab, a')) return;
             void isDesktopWindowMaximized().then(() => toggleMaximizeDesktopWindow());
@@ -3516,7 +3585,7 @@ function buildShell(root: HTMLElement): void {
         },
         (themeMorphSvgEl = createMorphThemeIcon(state.settings.appTheme, 16)),
       )),
-      ...(isTauriRuntime()
+      ...(isDesktopShellRuntime()
         ? [
             (topbarNewWinBtnEl = el(
               'button',
@@ -3809,6 +3878,7 @@ function buildShell(root: HTMLElement): void {
     getConfig: () => ({
       ringtone: state.settings.alarmRingtone,
       volume: state.settings.alarmVolume,
+      systemNotification: state.settings.alarmSystemNotification !== false,
     }),
     onTrigger: (snap) => {
       immersiveHud?.showRingingModal(snap.label);
@@ -3908,7 +3978,7 @@ function buildShell(root: HTMLElement): void {
           icon: 'extensions',
           onSelect: () => actions.openDeveloperPage(),
         },
-        ...(isTauriRuntime()
+        ...(isDesktopShellRuntime()
           ? [
               {
                 label: 'Toggle Immersive Fullscreen (F11)',
@@ -3995,7 +4065,7 @@ function wireGlobalShortcutsAndDrop(): void {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       void actions.openAnyQuillvibeFile();
-    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n' && isTauriRuntime()) {
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n' && isDesktopShellRuntime()) {
       e.preventDefault();
       void actions.openNewWindow();
     } else if (
@@ -4003,7 +4073,7 @@ function wireGlobalShortcutsAndDrop(): void {
       !e.shiftKey &&
       !e.altKey &&
       e.key.toLowerCase() === 'w' &&
-      isTauriRuntime() &&
+      isDesktopShellRuntime() &&
       state.settings.enableDesktopBookTabs &&
       state.openBookTabIds.length > 1
     ) {
@@ -4012,7 +4082,7 @@ function wireGlobalShortcutsAndDrop(): void {
     } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       actions.setState({ zenMode: !state.zenMode }, true);
-    } else if (e.key === 'F11' && isTauriRuntime()) {
+    } else if (e.key === 'F11' && isDesktopShellRuntime()) {
       e.preventDefault();
       void actions.toggleImmersiveMode();
     } else if (e.key === 'F1') {
@@ -4043,7 +4113,9 @@ function wireGlobalShortcutsAndDrop(): void {
       if (!closed) {
         destroyActiveTour();
       }
-      if (!closed && state.zenMode) {
+      if (!closed && state.immersiveMode) {
+        void actions.toggleImmersiveMode(false);
+      } else if (!closed && state.zenMode) {
         actions.setState({ zenMode: false }, true);
       }
     }
@@ -4410,9 +4482,13 @@ async function bootstrap(): Promise<void> {
         renderDesktopTabBar();
       }
     },
-    onTabDroppedIntoMe: (_fromWindowId, incomingBookId, insertionIndex) => {
+    onTabDroppedIntoMe: (_fromWindowId, incomingBookId, insertionIndex, rawHandoff) => {
       renderTabDropIndicator(null);
-      const handoff = isNonBookTabId(incomingBookId) ? null : consumeDetachHandoff(incomingBookId);
+      const inlineHandoff =
+        rawHandoff && typeof rawHandoff === 'object' ? (rawHandoff as DetachHandoffPayload) : null;
+      const handoff = isNonBookTabId(incomingBookId)
+        ? null
+        : (inlineHandoff ?? consumeDetachHandoff(incomingBookId));
       if (handoff) {
         const normalizedHandoff = normalizeProjectDefaults(handoff.project);
         state.library = upsertBookInLibrary(state.library, normalizedHandoff);
@@ -4467,12 +4543,14 @@ async function bootstrap(): Promise<void> {
       if (!isNonBookTabId(state.activeTabId)) {
         windowSync?.broadcastBookUpdated(state.project.id, stripPrivateAuthorSecrets(state.project));
       }
-      const myBooks = tabManager.getTabIds().filter((id) => !isNonBookTabId(id));
-      windowSync?.sendMergeOffer(targetWindowId, myBooks);
+      const myTabs = tabManager
+        .getTabIds()
+        .filter((id) => !isEmptyTabId(id) && (!isNonBookTabId(id) || isSpecialPageTabId(id)));
+      windowSync?.sendMergeOffer(targetWindowId, myTabs);
     },
     onMergeOfferReceived: (fromWindowId, incomingBookIds) => {
       for (const bid of incomingBookIds) {
-        if (bid && !isNonBookTabId(bid)) {
+        if (bid && !isEmptyTabId(bid) && (!isNonBookTabId(bid) || isSpecialPageTabId(bid))) {
           tabManager.openTab(bid, { activate: false });
         }
       }
@@ -4483,7 +4561,11 @@ async function bootstrap(): Promise<void> {
       actions.notify('Combined open windows into this window');
     },
     onMergeAcknowledged: () => {
-      void closeDesktopWindow();
+      if (isTauriRuntime()) {
+        void closeDesktopWindow();
+      } else {
+        window.close();
+      }
     },
   });
 

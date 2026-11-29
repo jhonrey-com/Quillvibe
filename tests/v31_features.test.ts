@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { ALARM_RINGTONES } from '../src/core/alarm';
+import { normalizeAlarmRingtone } from '../src/core/settings';
 import {
   base64ToUint8Array,
   decodeQuillvibeBinary,
@@ -12,8 +14,18 @@ import {
   getActiveSessionPermissions,
   parseAndVerifyCoAuthorToken,
 } from '../src/core/collab';
+import {
+  applyTemplateToCover,
+  buildScannerCodeSvgMarkup,
+  ensureCoverDefaults,
+  resolveFaceBackdrop,
+} from '../src/core/cover';
 import { buildDocxBytes } from '../src/core/docx-export';
-import { escapeXmlText } from '../src/core/export';
+import {
+  computeBookPagination,
+  escapeXmlText,
+  resolvePageNumberPlacement,
+} from '../src/core/export';
 import {
   applyOpenedExtensionFile,
   exportCoverDesignArchive,
@@ -524,5 +536,110 @@ describe('Quillvibe v3.1.0 features', () => {
       { text: 'world ', bold: true },
       { text: 'hello', bold: true, italic: true },
     ]);
+  });
+
+  it('supports custom start sheet, start value, and corner/center positions for Interior Typeset page numbering', () => {
+    const project = createEmptyBookProject('Typeset Numbering Book', 'J. Author');
+    project.typography = {
+      ...project.typography,
+      includeFrontMatter: true,
+      includeTableOfContents: true,
+      includePageNumbers: true,
+      pageNumberStartMode: 'first-chapter',
+      pageNumberRestartAtOne: true,
+      pageNumberStartValue: 1,
+      pageNumberPosition: 'top-outside',
+    };
+
+    const paginated = computeBookPagination(project);
+    const firstChapterIdx = paginated.pages.findIndex((s) => s.kind === 'chapter');
+    expect(firstChapterIdx).toBeGreaterThan(0);
+    // Front matter & TOC sheets before Chapter 1 carry null printedPageNumber
+    expect(paginated.pages[0].printedPageNumber).toBeNull();
+    // First chapter restarts cleanly at 1
+    expect(paginated.pages[firstChapterIdx].printedPageNumber).toBe(1);
+
+    // Custom sheet start with continuous numbering option
+    const customProj = {
+      ...project,
+      typography: {
+        ...project.typography,
+        pageNumberStartMode: 'custom-sheet' as const,
+        pageNumberStartSheet: 3,
+        pageNumberRestartAtOne: false,
+        pageNumberStartValue: 5,
+      },
+    };
+    const customPag = computeBookPagination(customProj);
+    expect(customPag.pages[0].printedPageNumber).toBeNull();
+    expect(customPag.pages[1].printedPageNumber).toBeNull();
+    expect(customPag.pages[2].printedPageNumber).toBe(7);
+
+    // Corner/center & even/odd mirroring
+    expect(resolvePageNumberPlacement('bottom-left', 1)).toEqual({ zone: 'bottom', align: 'left' });
+    expect(resolvePageNumberPlacement('bottom-right', 2)).toEqual({ zone: 'bottom', align: 'right' });
+    expect(resolvePageNumberPlacement('top-outside', 2)).toEqual({ zone: 'top', align: 'left' });
+    expect(resolvePageNumberPlacement('top-outside', 3)).toEqual({ zone: 'top', align: 'right' });
+  });
+
+  it('supports multi-face Cover Backdrop & FX, rich vs blank templates, and customizable Scanner Codes', () => {
+    const project = createEmptyBookProject('Celestial Night', 'A. Writer');
+    const rich = applyTemplateToCover(ensureCoverDefaults(project.cover!, project), 'celestial-astrolabe', project);
+    expect((rich.shapeLayers ?? []).length).toBeGreaterThan(0);
+    expect((rich.graphicLayers ?? []).length).toBeGreaterThan(0);
+
+    const blank = applyTemplateToCover(rich, 'blank', project);
+    expect(blank.template).toBe('blank');
+    expect(blank.shapeLayers ?? []).toHaveLength(0);
+    expect(blank.graphicLayers ?? []).toHaveLength(0);
+
+    // Multi-face Backdrop + Photo FX synchronization across Front/Back/Spine
+    const sharedCover = {
+      ...rich,
+      bgApplyScope: 'all' as const,
+      bgMode: 'linear-gradient' as const,
+      backgroundColor: '#1a2233',
+      backBackgroundColor: '#ff0000',
+      bgGradientEnd: '#0d1018',
+      bgBrightnessPct: 112,
+      bgContrastPct: 120,
+      bgSaturationPct: 85,
+      bgVignettePct: 45,
+      backgroundImageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      bgImageSpanWrap: true,
+    };
+    const backSynced = resolveFaceBackdrop(sharedCover, 'back');
+    const spineSynced = resolveFaceBackdrop(sharedCover, 'spine');
+    expect(backSynced.baseColor).toBe('#ff0000');
+    expect(backSynced.bgMode).toBe('linear-gradient');
+    expect(spineSynced.bgMode).toBe('linear-gradient');
+    expect(backSynced.saturationPct).toBe(85);
+    expect(backSynced.vignettePct).toBe(45);
+    expect(backSynced.imageDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
+
+    const frontOnly = resolveFaceBackdrop({ ...sharedCover, bgApplyScope: 'front' }, 'back');
+    expect(frontOnly.bgMode).toBe('solid');
+    expect(frontOnly.imageDataUrl).toBe('');
+
+    // Scanner code SVG rendering across all supported code types
+    const baseBc = rich.barcode!;
+    expect(buildScannerCodeSvgMarkup({ ...baseBc, kind: 'isbn-13' })).toContain('<svg');
+    expect(buildScannerCodeSvgMarkup({ ...baseBc, kind: 'isbn-13-price', priceAddon: '51999' })).toContain('51999');
+    expect(buildScannerCodeSvgMarkup({ ...baseBc, kind: 'code-128', codeText: 'QUILL-2026' })).toContain('QUILL-2026');
+    expect(buildScannerCodeSvgMarkup({ ...baseBc, kind: 'qr-code', qrUrl: 'https://quillvibe.app' })).toContain('<rect');
+  });
+
+  it('exposes categorized acoustic alarm presets and validates OS/custom device alarm ringtones safely', () => {
+    expect(ALARM_RINGTONES.length).toBeGreaterThanOrEqual(14);
+    const categories = new Set(ALARM_RINGTONES.map((r) => r.category));
+    expect(categories).toEqual(new Set(['Acoustic Instruments', 'Bells & Sanctuary', 'Classic Clocks']));
+
+    expect(normalizeAlarmRingtone('rhodes-dawn')).toBe('rhodes-dawn');
+    expect(normalizeAlarmRingtone('braun-quartz')).toBe('braun-quartz');
+    expect(normalizeAlarmRingtone('custom-device-audio')).toBe('custom-device-audio');
+    expect(normalizeAlarmRingtone('os:Alarm01.wav')).toBe('os:Alarm01.wav');
+    // Traversal or invalid characters rejected to default safe ringtone
+    expect(normalizeAlarmRingtone('os:../../etc/passwd')).toBe('warm-chime');
+    expect(normalizeAlarmRingtone('os:bad.exe')).toBe('warm-chime');
   });
 });

@@ -4,6 +4,7 @@ export interface TooltipSpec {
   details?: string;
   shortcut?: string;
   tips?: string[];
+  placement?: 'bottom' | 'top' | 'right' | 'left';
 }
 
 interface ActiveTooltipState {
@@ -216,25 +217,63 @@ function positionTooltip(): void {
   const pad = 10;
   const gap = 9;
 
-  const targetCenterX = targetRect.left + targetRect.width / 2;
-  let left = targetCenterX - boxRect.width / 2;
-  left = Math.max(pad, Math.min(window.innerWidth - boxRect.width - pad, left));
+  const preferred =
+    activeState.spec.placement ??
+    (activeState.target.closest('.qv-studio-left, .qv-studio-rail, .qv-graph-hud-topleft') ? 'right' : 'bottom');
 
-  let placement: 'bottom' | 'top' = 'bottom';
+  const targetCenterX = targetRect.left + targetRect.width / 2;
+  const targetCenterY = targetRect.top + targetRect.height / 2;
+  let left = targetCenterX - boxRect.width / 2;
   let top = targetRect.bottom + gap;
-  if (top + boxRect.height + pad > window.innerHeight) {
-    const aboveTop = targetRect.top - boxRect.height - gap;
-    if (aboveTop >= pad) {
-      top = aboveTop;
-      placement = 'top';
+  let placement: 'bottom' | 'top' | 'right' | 'left' = 'bottom';
+
+  if (preferred === 'right' || preferred === 'left') {
+    const rightLeft = targetRect.right + gap;
+    const leftSideLeft = targetRect.left - boxRect.width - gap;
+    if (preferred === 'right' && rightLeft + boxRect.width + pad <= window.innerWidth) {
+      placement = 'right';
+      left = rightLeft;
+    } else if (preferred === 'left' && leftSideLeft >= pad) {
+      placement = 'left';
+      left = leftSideLeft;
+    } else if (rightLeft + boxRect.width + pad <= window.innerWidth) {
+      placement = 'right';
+      left = rightLeft;
+    } else if (leftSideLeft >= pad) {
+      placement = 'left';
+      left = leftSideLeft;
     } else {
-      top = Math.max(pad, window.innerHeight - boxRect.height - pad);
+      left = Math.max(pad, Math.min(window.innerWidth - boxRect.width - pad, rightLeft));
+      placement = 'right';
     }
+    top = Math.max(pad, Math.min(window.innerHeight - boxRect.height - pad, targetCenterY - boxRect.height / 2));
+    const arrowY = Math.max(10, Math.min(boxRect.height - 10, targetCenterY - top));
+    tooltipBox.style.setProperty('--qv-tip-arrow-y', `${Math.round(arrowY)}px`);
+  } else {
+    left = Math.max(pad, Math.min(window.innerWidth - boxRect.width - pad, left));
+    if (preferred === 'top') {
+      const aboveTop = targetRect.top - boxRect.height - gap;
+      if (aboveTop >= pad) {
+        top = aboveTop;
+        placement = 'top';
+      } else {
+        top = Math.min(window.innerHeight - boxRect.height - pad, targetRect.bottom + gap);
+        placement = 'bottom';
+      }
+    } else if (top + boxRect.height + pad > window.innerHeight) {
+      const aboveTop = targetRect.top - boxRect.height - gap;
+      if (aboveTop >= pad) {
+        top = aboveTop;
+        placement = 'top';
+      } else {
+        top = Math.max(pad, window.innerHeight - boxRect.height - pad);
+      }
+    }
+    const arrowOffset = Math.max(12, Math.min(boxRect.width - 12, targetCenterX - left));
+    tooltipBox.style.setProperty('--qv-tip-arrow-x', `${Math.round(arrowOffset)}px`);
   }
 
-  const arrowOffset = Math.max(12, Math.min(boxRect.width - 12, targetCenterX - left));
   tooltipBox.dataset.placement = placement;
-  tooltipBox.style.setProperty('--qv-tip-arrow-x', `${Math.round(arrowOffset)}px`);
   tooltipBox.style.left = `${Math.round(left)}px`;
   tooltipBox.style.top = `${Math.round(top)}px`;
 }

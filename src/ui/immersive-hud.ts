@@ -3,8 +3,19 @@ import {
   AlarmController,
   formatRemainingClock,
   playRingtonePreview,
+  setCustomAlarmAudioCache,
+  stopActiveRingtone,
+  type AlarmRingtoneCategory,
 } from '../core/alarm';
 import type { AppActions } from '../core/app-context';
+import {
+  clearCustomAlarmAudio,
+  isTauriRuntime,
+  listSystemAlarmSounds,
+  loadCustomAlarmAudio,
+  openOsNativeClockApp,
+  saveCustomAlarmAudio,
+} from '../core/bridge';
 import { getProjectWordCount } from '../core/manuscript';
 import type { AlarmRingtoneId } from '../core/types';
 import { el, icon, svgEl } from './dom';
@@ -91,6 +102,215 @@ function resolveBackgroundMediaTitle(): string {
   const cleanTitle = meta.title.trim();
   if (!cleanTitle) return '';
   return cleanTitle.length > 22 ? `${cleanTitle.slice(0, 21)}…` : cleanTitle;
+}
+
+export function buildAlarmRingtoneControls(
+  actions: AppActions,
+  options: { selectId?: string; extraAction?: HTMLElement | null } = {},
+): HTMLElement {
+  const settings = actions.getState().settings;
+  const currentId = settings.alarmRingtone;
+
+  const toneSel = el('select', {
+    className: 'bv-input',
+    ...(options.selectId ? { id: options.selectId } : {}),
+    attrs: { 'aria-label': 'Alarm ringtone sound' },
+    on: {
+      change: () => {
+        const id = toneSel.value as AlarmRingtoneId;
+        actions.updateSettings({ alarmRingtone: id });
+        playRingtonePreview(id, actions.getState().settings.alarmVolume);
+      },
+    },
+  });
+
+  const categories: AlarmRingtoneCategory[] = [
+    'Acoustic Instruments',
+    'Bells & Sanctuary',
+    'Classic Clocks',
+  ];
+  for (const cat of categories) {
+    const grp = el('optgroup', { attrs: { label: cat } });
+    for (const rt of ALARM_RINGTONES.filter((item) => item.category === cat)) {
+      grp.appendChild(
+        el('option', {
+          text: rt.label,
+          attrs: { value: rt.id, selected: currentId === rt.id },
+        }),
+      );
+    }
+    toneSel.appendChild(grp);
+  }
+
+  const deviceGrp = el('optgroup', { attrs: { label: 'Device & System Sounds' } });
+  const customOpt = el('option', {
+    text: settings.customAlarmFileName
+      ? `Custom Audio: ${settings.customAlarmFileName}`
+      : 'Custom Device Audio File…',
+    attrs: { value: 'custom-device-audio', selected: currentId === 'custom-device-audio' },
+  });
+  deviceGrp.appendChild(customOpt);
+  toneSel.appendChild(deviceGrp);
+
+  void listSystemAlarmSounds().then((sysList) => {
+    for (const item of sysList) {
+      deviceGrp.appendChild(
+        el('option', {
+          text: `${item.label} (${item.format})`,
+          attrs: { value: item.id, selected: currentId === item.id },
+        }),
+      );
+    }
+  });
+
+  void loadCustomAlarmAudio().then((rec) => {
+    if (rec?.dataUrl) {
+      setCustomAlarmAudioCache(rec.dataUrl);
+      customOpt.textContent = `Custom Audio: ${rec.name}`;
+    }
+  });
+
+  const fileIn = el('input', {
+    attrs: { type: 'file', accept: 'audio/*' },
+    style: { display: 'none' },
+    on: {
+      change: () => {
+        const file = fileIn.files?.[0];
+        fileIn.value = '';
+        if (!file) return;
+        if (file.size > 15 * 1024 * 1024) {
+          actions.notify('Audio file must be 15 MB or smaller.');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          if (!dataUrl.startsWith('data:audio/')) {
+            actions.notify('Unsupported audio file format.');
+            return;
+          }
+          setCustomAlarmAudioCache(dataUrl);
+          void saveCustomAlarmAudio(file.name, dataUrl).then((ok) => {
+            if (!ok) {
+              actions.notify('Could not store audio file locally.');
+              return;
+            }
+            actions.updateSettings({
+              alarmRingtone: 'custom-device-audio',
+              customAlarmFileName: file.name,
+            });
+            customOpt.textContent = `Custom Audio: ${file.name}`;
+            toneSel.value = 'custom-device-audio';
+            clearBtn.style.display = '';
+            playRingtonePreview('custom-device-audio', actions.getState().settings.alarmVolume);
+            actions.notify(`Saved custom alarm sound "${file.name}"`);
+          });
+        };
+        reader.readAsDataURL(file);
+      },
+    },
+  });
+
+  const clearBtn = el('button', {
+    className: 'bv-mini-btn',
+    text: 'Clear Custom',
+    style: { display: settings.customAlarmFileName ? '' : 'none' },
+    attrs: { type: 'button' },
+    on: {
+      click: () => {
+        setCustomAlarmAudioCache(null);
+        void clearCustomAlarmAudio();
+        actions.updateSettings({
+          customAlarmFileName: '',
+          ...(actions.getState().settings.alarmRingtone === 'custom-device-audio'
+            ? { alarmRingtone: 'warm-chime' }
+            : {}),
+        });
+        customOpt.textContent = 'Custom Device Audio File…';
+        toneSel.value = actions.getState().settings.alarmRingtone;
+        clearBtn.style.display = 'none';
+        actions.notify('Removed custom device audio file.');
+      },
+    },
+  });
+
+  const notifChk = el('input', {
+    className: 'bv-lever',
+    attrs: {
+      type: 'checkbox',
+      role: 'switch',
+      checked: settings.alarmSystemNotification !== false,
+    },
+    on: {
+      change: () => {
+        actions.updateSettings({ alarmSystemNotification: notifChk.checked });
+      },
+    },
+  });
+
+  return el(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+    fileIn,
+    el(
+      'div',
+      { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+      toneSel,
+      el(
+        'button',
+        {
+          className: 'bv-btn qv-ringtone-preview-btn',
+          attrs: { type: 'button', 'aria-label': 'Preview selected alarm ringtone' },
+          on: {
+            click: () => {
+              const s = actions.getState().settings;
+              playRingtonePreview(s.alarmRingtone, s.alarmVolume);
+            },
+          },
+        },
+        icon('volume', 14),
+        el('span', { text: 'Preview' }),
+      ),
+      el('button', {
+        className: 'bv-mini-btn',
+        text: 'Stop',
+        attrs: { type: 'button' },
+        on: { click: () => stopActiveRingtone() },
+      }),
+      options.extraAction ?? null,
+    ),
+    el(
+      'div',
+      { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+      el('button', {
+        className: 'bv-mini-btn',
+        text: 'Upload Audio File…',
+        attrs: { type: 'button' },
+        on: { click: () => fileIn.click() },
+      }),
+      clearBtn,
+      isTauriRuntime()
+        ? el('button', {
+            className: 'bv-mini-btn',
+            text: 'Open Device Clock App',
+            attrs: { type: 'button' },
+            on: {
+              click: () => {
+                void openOsNativeClockApp().then((opened) => {
+                  if (!opened) actions.notify('System Clock app is unavailable on this OS.');
+                });
+              },
+            },
+          })
+        : null,
+    ),
+    el(
+      'label',
+      { className: 'bv-check-row', style: { fontSize: '12px' } },
+      notifChk,
+      el('span', { text: 'Send device system notification when alarm rings' }),
+    ),
+  );
 }
 
 export function mountImmersiveHud(
@@ -197,14 +417,36 @@ export function mountImmersiveHud(
       hudEl.style.top = `${Math.min(maxY, Math.max(10, s.immersiveHudY || 12))}px`;
       hudEl.style.transform = 'translate3d(-50%, 0, 0)';
     }
+    const openPop = document.getElementById('qv-imm-customize-pop');
+    if (openPop) {
+      const r = hudEl.getBoundingClientRect();
+      const popW = Math.max(220, openPop.offsetWidth || 230);
+      const centeredLeft = Math.round(Math.max(12, Math.min(window.innerWidth - popW - 12, r.left + r.width / 2 - popW / 2)));
+      openPop.style.left = `${centeredLeft}px`;
+      openPop.style.top = `${Math.round(Math.min(window.innerHeight - 280, r.bottom + 8))}px`;
+    }
+  };
+
+  const recenterHudTop = () => {
+    const cur = actions.getState().settings;
+    if (cur.immersiveHudX !== -1 || cur.immersiveHudY !== 12) {
+      actions.updateSettings({ immersiveHudX: -1, immersiveHudY: 12 });
+    }
+    applyHudPosition();
   };
 
   let draggingHud = false;
+  let hudDragMoved = false;
+  let dragStartClientX = 0;
+  let dragStartClientY = 0;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
   const startHudDrag = (e: PointerEvent) => {
     if (e.button !== 0) return;
     draggingHud = true;
+    hudDragMoved = false;
+    dragStartClientX = e.clientX;
+    dragStartClientY = e.clientY;
     const rect = hudEl.getBoundingClientRect();
     dragOffsetX = e.clientX - rect.left;
     dragOffsetY = e.clientY - rect.top;
@@ -214,6 +456,10 @@ export function mountImmersiveHud(
   };
   const onWindowPointerMove = (e: PointerEvent) => {
     if (!draggingHud) return;
+    if (Math.hypot(e.clientX - dragStartClientX, e.clientY - dragStartClientY) >= 5) {
+      hudDragMoved = true;
+    }
+    if (!hudDragMoved) return;
     const maxX = Math.max(8, window.innerWidth - Math.max(160, hudEl.offsetWidth) - 8);
     const maxY = Math.max(8, window.innerHeight - Math.max(34, hudEl.offsetHeight) - 8);
     const nextX = Math.round(Math.min(maxX, Math.max(8, e.clientX - dragOffsetX)));
@@ -226,14 +472,20 @@ export function mountImmersiveHud(
     if (!draggingHud) return;
     draggingHud = false;
     hudEl.classList.remove('is-dragging');
+    if (!hudDragMoved) return;
     const rect = hudEl.getBoundingClientRect();
+    const nearCenter = Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2) <= 48;
     actions.updateSettings({
-      immersiveHudX: Math.round(rect.left),
+      immersiveHudX: nearCenter ? -1 : Math.round(rect.left),
       immersiveHudY: Math.round(rect.top),
     });
+    if (nearCenter) {
+      requestAnimationFrame(applyHudPosition);
+    }
   };
   window.addEventListener('pointermove', onWindowPointerMove);
   window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('resize', applyHudPosition, { passive: true });
 
   const wallClockEl = el('span', { className: 'qv-imm-clock', text: formatWallClock() });
   const wallDateEl = el('span', { className: 'qv-imm-metric', text: formatWallDate() });
@@ -274,6 +526,9 @@ export function mountImmersiveHud(
           on: {
             click: () => {
               hudHiddenByUser = !hudHiddenByUser;
+              if (!hudHiddenByUser) {
+                actions.updateSettings({ immersiveHudX: -1, immersiveHudY: 12 });
+              }
               syncHudContents();
             },
           },
@@ -284,7 +539,11 @@ export function mountImmersiveHud(
           attrs: { type: 'button' },
           on: {
             click: () => {
-              actions.updateSettings({ immersiveHudCollapsed: !state.settings.immersiveHudCollapsed });
+              actions.updateSettings({
+                immersiveHudCollapsed: !state.settings.immersiveHudCollapsed,
+                immersiveHudX: -1,
+                immersiveHudY: 12,
+              });
               syncHudContents();
             },
           },
@@ -361,7 +620,11 @@ export function mountImmersiveHud(
         },
         on: {
           click: () => {
-            actions.updateSettings({ immersiveHudCollapsed: !settings.immersiveHudCollapsed });
+            actions.updateSettings({
+              immersiveHudCollapsed: !settings.immersiveHudCollapsed,
+              immersiveHudX: -1,
+              immersiveHudY: 12,
+            });
             syncHudContents();
           },
         },
@@ -487,7 +750,7 @@ export function mountImmersiveHud(
     }
 
     if (settings.immersiveShowBattery && batteryState) {
-      batteryTextEl.textContent = batteryState.charging ? `${batteryState.pct}%⚡` : `${batteryState.pct}%`;
+      batteryTextEl.textContent = `${batteryState.pct}%`;
       metricGroups.push(
         el(
           'div',
@@ -592,7 +855,11 @@ export function mountImmersiveHud(
             attrs: { type: 'checkbox', role: 'switch', checked: Boolean(actions.getState().settings[t.key]) },
             on: {
               change: () => {
-                actions.updateSettings({ [t.key]: chk.checked });
+                actions.updateSettings({
+                  [t.key]: chk.checked,
+                  immersiveHudX: -1,
+                  immersiveHudY: 12,
+                });
                 syncHudContents();
               },
             },
@@ -600,10 +867,8 @@ export function mountImmersiveHud(
           return el('label', { className: 'bv-check-row', style: { fontSize: '12px' } }, chk, el('span', { text: t.label }));
         }),
       );
-      const r = hudEl.getBoundingClientRect();
-      pop.style.left = `${Math.round(Math.max(12, Math.min(window.innerWidth - 240, r.right - 224)))}px`;
-      pop.style.top = `${Math.round(Math.min(window.innerHeight - 280, r.bottom + 8))}px`;
       document.body.appendChild(pop);
+      requestAnimationFrame(recenterHudTop);
     };
 
     actionsWrap.append(
@@ -665,7 +930,6 @@ export function mountImmersiveHud(
       return;
     }
 
-    const state = actions.getState();
     const snap = alarm.getSnapshot();
     const defaultTime = new Date(Date.now() + 30 * 60 * 1000);
     const defaultHHMM = `${String(defaultTime.getHours()).padStart(2, '0')}:${String(defaultTime.getMinutes()).padStart(2, '0')}`;
@@ -686,25 +950,6 @@ export function mountImmersiveHud(
       className: 'bv-input',
       attrs: { type: 'number', min: 1, max: 720, value: 25 },
     });
-    const toneSel = el(
-      'select',
-      {
-        className: 'bv-input',
-        on: {
-          change: () => {
-            const id = toneSel.value as AlarmRingtoneId;
-            actions.updateSettings({ alarmRingtone: id });
-            playRingtonePreview(id, actions.getState().settings.alarmVolume);
-          },
-        },
-      },
-      ...ALARM_RINGTONES.map((rt) =>
-        el('option', {
-          text: rt.label,
-          attrs: { value: rt.id, selected: state.settings.alarmRingtone === rt.id },
-        }),
-      ),
-    );
 
     const closePop = () => backdrop.remove();
     const backdrop = el(
@@ -811,23 +1056,9 @@ export function mountImmersiveHud(
           el(
             'section',
             { className: 'bv-cork-card' },
-            el('span', { className: 'bv-panel-title', text: 'Ringtone Sound' }),
-            el(
-              'div',
-              { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-              toneSel,
-              el('button', {
-                className: 'bv-btn',
-                text: 'Preview Ringtone',
-                attrs: { type: 'button' },
-                on: {
-                  click: () => {
-                    const s = actions.getState().settings;
-                    playRingtonePreview(s.alarmRingtone, s.alarmVolume);
-                  },
-                },
-              }),
-              snap.armed
+            el('span', { className: 'bv-panel-title', text: 'Ringtone & Device Alert' }),
+            buildAlarmRingtoneControls(actions, {
+              extraAction: snap.armed
                 ? el('button', {
                     className: 'bv-btn',
                     text: 'Cancel Active Alarm',
@@ -841,7 +1072,7 @@ export function mountImmersiveHud(
                     },
                   })
                 : null,
-            ),
+            }),
           ),
         ),
       ),
@@ -916,6 +1147,7 @@ export function mountImmersiveHud(
       window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('resize', applyHudPosition);
       unsub();
       hudEl.remove();
       topStripHoverZone.remove();

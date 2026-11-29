@@ -31,7 +31,24 @@ export type StudioViewId =
 
 export type WindowTitleMode = 'book' | 'author' | 'section' | 'brand' | 'custom';
 
-export type AlarmRingtoneId = 'warm-chime' | 'brass-bell' | 'wood-marimba' | 'harbor-gong' | 'acoustic-arp';
+export type BuiltinAlarmRingtoneId =
+  | 'warm-chime'
+  | 'brass-bell'
+  | 'wood-marimba'
+  | 'harbor-gong'
+  | 'acoustic-arp'
+  | 'radial-chime'
+  | 'rhodes-dawn'
+  | 'kalimba-sun'
+  | 'westminster-bells'
+  | 'celesta-musicbox'
+  | 'braun-quartz'
+  | 'chrono-watch'
+  | 'zen-windchime'
+  | 'grand-piano'
+  | 'custom-device-audio';
+
+export type AlarmRingtoneId = BuiltinAlarmRingtoneId | `os:${string}`;
 
 export type CollaboratorRole =
   | 'co-author'
@@ -63,13 +80,32 @@ export type GraphNodeKind =
   | 'custom';
 
 export type CoverTemplateId =
+  | 'blank'
   | 'obsidian-foil'
   | 'ivory-classic'
   | 'editorial-band'
   | 'full-bleed'
-  | 'minimal-spine';
+  | 'minimal-spine'
+  | 'art-deco-arch'
+  | 'celestial-astrolabe'
+  | 'botanical-emblem'
+  | 'noir-thriller'
+  | 'swiss-grid'
+  | 'imperial-crest'
+  | 'sci-fi-monolith'
+  | 'vintage-manuscript';
 
 export type CoverFaceId = 'front' | 'back' | 'spine' | 'front-flap' | 'back-flap';
+
+export type CoverFaceBlockKey =
+  | 'back-headline'
+  | 'back-blurb'
+  | 'author-bio'
+  | 'spine-title'
+  | 'front-flap'
+  | 'back-flap';
+
+export type CoverBarcodeKind = 'isbn-13' | 'isbn-13-price' | 'code-128' | 'qr-code';
 
 export type EditorialStage =
   | 'acquisition'
@@ -249,6 +285,8 @@ export interface QuillvibeSettings {
   immersiveShowAlarm: boolean;
   alarmRingtone: AlarmRingtoneId;
   alarmVolume: number;
+  alarmSystemNotification?: boolean;
+  customAlarmFileName?: string;
   detailedTooltips: boolean;
   enableSpellcheck: boolean;
   disableBrowserWritingExtensions: boolean;
@@ -401,6 +439,17 @@ export interface StoryBible {
   customEntries?: CustomBibleEntry[];
 }
 
+export type PageNumberStartMode = 'first-page' | 'first-chapter' | 'custom-sheet';
+
+export type PageNumberPosition =
+  | 'bottom-center'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'bottom-outside'
+  | 'top-left'
+  | 'top-right'
+  | 'top-outside';
+
 export interface TypographyConfig {
   trimSize: TrimSize;
   fontFamily: FontFamilyId;
@@ -415,6 +464,11 @@ export interface TypographyConfig {
   includeFrontMatter: boolean;
   includeTableOfContents?: boolean;
   includePageNumbers?: boolean;
+  pageNumberStartMode?: PageNumberStartMode;
+  pageNumberStartSheet?: number;
+  pageNumberRestartAtOne?: boolean;
+  pageNumberStartValue?: number;
+  pageNumberPosition?: PageNumberPosition;
 }
 
 export interface AuthorIdentity {
@@ -540,7 +594,9 @@ export interface StoryGraph {
 export interface CoverElementPlacement {
   xPct: number;
   yPct: number;
+  widthPct?: number;
   fontSize: number;
+  fontFamily?: string;
   align: 'left' | 'center' | 'right';
   visible: boolean;
   color?: string;
@@ -549,12 +605,52 @@ export interface CoverElementPlacement {
   uppercase?: boolean;
   italic?: boolean;
   fontWeight?: '400' | '500' | '600' | '700';
+  textDecoration?: 'none' | 'underline' | 'line-through';
+  backgroundColor?: string;
   strokeColor?: string;
   strokeWidth?: number;
   shadowBlur?: number;
+  shadowColor?: string;
   rotationDeg?: number;
   opacity?: number;
+  blendMode?: CoverBlendMode;
   locked?: boolean;
+  zIndex?: number;
+}
+
+export interface CoverBarcodeConfig {
+  visible: boolean;
+  face: CoverFaceId;
+  kind: CoverBarcodeKind;
+  codeText: string;
+  priceAddon?: string;
+  qrUrl?: string;
+  labelText?: string;
+  showText: boolean;
+  fontSize?: number;
+  xPct: number;
+  yPct: number;
+  widthPct: number;
+  heightPct: number;
+  rotationDeg: number;
+  opacity: number;
+  barColor: string;
+  bgColor: string;
+  transparentBg?: boolean;
+  borderColor?: string;
+  borderWidth?: number;
+  cornerRadius?: number;
+  paddingPx?: number;
+  locked?: boolean;
+  zIndex?: number;
+}
+
+export interface CoverUploadedAsset {
+  id: string;
+  name: string;
+  dataUrl: string;
+  kind: 'svg' | 'image';
+  addedAt: string;
 }
 
 export type CoverBlendMode =
@@ -633,11 +729,18 @@ export interface CoverGraphicLayer {
   brightnessPct?: number;
   contrastPct?: number;
   saturationPct?: number;
+  grayscalePct?: number;
+  sepiaPct?: number;
   blurPx?: number;
   borderRadiusPct?: number;
+  shadowBlur?: number;
+  shadowColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
   blendMode?: CoverBlendMode;
   groupId?: string;
   zIndex?: number;
+  templateSeeded?: boolean;
 }
 
 export type CoverShapeKind =
@@ -650,7 +753,13 @@ export type CoverShapeKind =
   | 'polygon'
   | 'line'
   | 'frame'
-  | 'badge';
+  | 'badge'
+  | 'diamond'
+  | 'octagon'
+  | 'arch'
+  | 'double-frame'
+  | 'plaque'
+  | 'ribbon';
 
 export interface CoverShapeLayer {
   id: string;
@@ -663,16 +772,23 @@ export interface CoverShapeLayer {
   heightPct: number;
   fillColor: string;
   gradientEndColor?: string;
+  gradientAngle?: number;
   strokeColor: string;
   strokeWidth: number;
+  strokeDash?: 'solid' | 'dashed' | 'dotted';
   cornerRadius: number;
   rotationDeg: number;
   opacity: number;
+  shadowBlur?: number;
+  shadowColor?: string;
+  flipX?: boolean;
+  flipY?: boolean;
   blendMode?: CoverBlendMode;
   locked?: boolean;
   visible?: boolean;
   groupId?: string;
   zIndex?: number;
+  templateSeeded?: boolean;
 }
 
 export interface CoverTextLayer {
@@ -682,6 +798,7 @@ export interface CoverTextLayer {
   text: string;
   xPct: number;
   yPct: number;
+  widthPct?: number;
   fontSize: number;
   fontFamily?: string;
   color: string;
@@ -694,6 +811,7 @@ export interface CoverTextLayer {
   strokeColor?: string;
   strokeWidth?: number;
   shadowBlur?: number;
+  shadowColor?: string;
   backgroundColor?: string;
   textDecoration?: 'none' | 'underline' | 'line-through';
   rotationDeg: number;
@@ -703,19 +821,30 @@ export interface CoverTextLayer {
   visible?: boolean;
   groupId?: string;
   zIndex?: number;
+  templateSeeded?: boolean;
 }
 
 export interface BookCoverConfig {
   template: CoverTemplateId;
   backgroundColor: string;
+  bgApplyScope?: 'all' | 'front' | 'back' | 'spine';
+  bgImageSpanWrap?: boolean;
   bgMode?: 'solid' | 'linear-gradient' | 'radial-gradient';
   bgGradientEnd?: string;
   bgGradientAngle?: number;
   bgBrightnessPct?: number;
   bgContrastPct?: number;
+  bgSaturationPct?: number;
+  bgVignettePct?: number;
   bgBlurPx?: number;
   backBackgroundColor?: string;
+  backBgMode?: 'solid' | 'linear-gradient' | 'radial-gradient';
+  backBgGradientEnd?: string;
+  backBackgroundImageDataUrl?: string;
   spineBackgroundColor?: string;
+  spineBgMode?: 'solid' | 'linear-gradient' | 'radial-gradient';
+  spineBgGradientEnd?: string;
+  spineBackgroundImageDataUrl?: string;
   accentColor: string;
   textColor: string;
   backgroundImageDataUrl: string;
@@ -725,8 +854,11 @@ export interface BookCoverConfig {
   authorBio?: string;
   spineTitle?: string;
   showBarcodeBox?: boolean;
+  barcode?: CoverBarcodeConfig;
   frontFlapText?: string;
   backFlapText?: string;
+  faceElements?: Partial<Record<CoverFaceBlockKey, CoverElementPlacement>>;
+  uploadedAssets?: CoverUploadedAsset[];
   customFontFamily?: string;
   snapToGrid?: boolean;
   showGrid?: boolean;

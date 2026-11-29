@@ -97,7 +97,24 @@ export type IconName =
   | 'battery'
   | 'calendar'
   | 'target'
-  | 'music';
+  | 'music'
+  | 'align-top'
+  | 'align-middle'
+  | 'align-bottom'
+  | 'distribute-h'
+  | 'distribute-v'
+  | 'group'
+  | 'ungroup'
+  | 'bring-to-front'
+  | 'send-to-back'
+  | 'hand'
+  | 'barcode'
+  | 'qr-code'
+  | 'connector'
+  | 'frame-box'
+  | 'layout-auto'
+  | 'sync'
+  | 'filter';
 
 type ChildInput = Node | string | number | null | undefined | false;
 
@@ -257,9 +274,9 @@ const ICON_PATHS: Record<IconName, string[]> = {
     'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a2.5 2.5 0 0 1 0-5H20',
   ],
   quill: [
-    'M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z',
-    'M16 8L2 22',
-    'M17.5 15H9',
+    'M20.24 11.74a6 6 0 0 0-8.49-8.49L5.5 9.5V18h8.5z',
+    'M16.5 7.5L3.5 20.5',
+    'M18 14.5H9.5',
   ],
   'draft-sheet': [
     'M12 20h9',
@@ -289,19 +306,19 @@ const ICON_PATHS: Record<IconName, string[]> = {
     'M3 14h7v7H3z',
   ],
   outline: [
-    'M8 6h13',
-    'M8 12h13',
-    'M8 18h13',
-    'M3 6h.01',
-    'M3 12h.01',
-    'M3 18h.01',
+    'M8.5 6H20',
+    'M8.5 12H20',
+    'M8.5 18H20',
+    'M4 6h.01',
+    'M4 12h.01',
+    'M4 18h.01',
   ],
   bible: [
-    'M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 1 2 17.5v-12z',
-    'M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5a2.5 2.5 0 0 0 2.5-2.5v-12z',
-    'M15.5 3v6l1.75-1.4L19 9V3',
-    'M5.5 8.5H9',
-    'M5.5 12H9',
+    'M2 6A2.5 2.5 0 0 1 4.5 3.5H12v17H4.5A2.5 2.5 0 0 1 2 18V6z',
+    'M22 6A2.5 2.5 0 0 0 19.5 3.5H12v17h7.5A2.5 2.5 0 0 0 22 18V6z',
+    'M15.5 3.5v6l1.75-1.4L19 9.5v-6',
+    'M5.5 9H9',
+    'M5.5 12.5H9',
   ],
   graph: [
     'M8 6l8 6',
@@ -714,6 +731,98 @@ const ICON_PATHS: Record<IconName, string[]> = {
     'M9 18V6l10-2v12',
     'M7 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
     'M17 16a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  ],
+  'align-top': [
+    'M4 4h16',
+    'M7 8h4v11H7z',
+    'M13 8h4v7h-4z',
+  ],
+  'align-middle': [
+    'M4 12h16',
+    'M7 5h4v14H7z',
+    'M13 7h4v10h-4z',
+  ],
+  'align-bottom': [
+    'M4 20h16',
+    'M7 5h4v11H7z',
+    'M13 9h4v7h-4z',
+  ],
+  'distribute-h': [
+    'M4 4v16',
+    'M20 4v16',
+    'M9 7h6v10H9z',
+  ],
+  'distribute-v': [
+    'M4 4h16',
+    'M4 20h16',
+    'M7 9h10v6H7z',
+  ],
+  group: [
+    'M3 3h18v18H3z',
+    'M7 7h4v4H7z',
+    'M13 13h4v4h-4z',
+  ],
+  ungroup: [
+    'M4 4h7v7H4z',
+    'M13 13h7v7h-7z',
+    'M14 4h6v3',
+    'M4 14v6h3',
+  ],
+  'bring-to-front': [
+    'M9 3h12v12H9z',
+    'M3 9h6v12h12v-6',
+  ],
+  'send-to-back': [
+    'M3 3h12v12H3z',
+    'M9 9h12v12H9z',
+  ],
+  hand: [
+    'M18 11V6a2 2 0 0 0-4 0v5',
+    'M14 10V4a2 2 0 0 0-4 0v6',
+    'M10 10.5V6a2 2 0 0 0-4 0v8',
+    'M6 14v-1.5a2 2 0 0 0-4 0V15a7 7 0 0 0 7 7h3a7 7 0 0 0 7-7v-4a2 2 0 0 0-4 0',
+  ],
+  barcode: [
+    'M3 5v14',
+    'M6.5 5v14',
+    'M10 5v11',
+    'M13.5 5v14',
+    'M17 5v11',
+    'M21 5v14',
+  ],
+  'qr-code': [
+    'M3 3h7v7H3z',
+    'M14 3h7v7h-7z',
+    'M3 14h7v7H3z',
+    'M14 14h3v3h-3z',
+    'M18 14h3v7h-7v-3',
+  ],
+  connector: [
+    'M5 17a2 2 0 1 0 0 .01',
+    'M19 7a2 2 0 1 0 0 .01',
+    'M7 17h4a2 2 0 0 0 2-2V9a2 2 0 0 1 2-2h2',
+  ],
+  'frame-box': [
+    'M6 3v18',
+    'M18 3v18',
+    'M3 6h18',
+    'M3 18h18',
+  ],
+  'layout-auto': [
+    'M3 3h7v7H3z',
+    'M14 3h7v7h-7z',
+    'M8.5 14h7v7h-7z',
+    'M10 6.5h4',
+    'M12 10v4',
+  ],
+  sync: [
+    'M21 12a9 9 0 0 0-15.5-6.3L3 8',
+    'M3 3v5h5',
+    'M3 12a9 9 0 0 0 15.5 6.3L21 16',
+    'M16 16h5v5',
+  ],
+  filter: [
+    'M3 5h18l-7 8v6l-4-2v-4L3 5z',
   ],
 };
 
